@@ -1,10 +1,9 @@
 //! DeepSeek Harness (dsh) provider.
 //!
 //! Reads `~/.dsh/sessions/<project>/<uuid>/session.v4.jsonl[.zstd]` event
-//! transcripts and writes the same format back (plain JSONL; dsh stores them
-//! zstd-compressed but the event schema is identical).
+//! transcripts and writes native v4 logs in the destination store's encoding.
 
-use crate::ir::{Event, EventKind, Role, Session, SessionRef, WriteOpts, WriteOutcome};
+use crate::ir::{EventKind, Session, SessionRef, WriteOpts, WriteOutcome};
 use crate::util::{read_maybe_zstd, uuid7};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -12,6 +11,7 @@ use std::path::{Path, PathBuf};
 mod context;
 #[cfg(test)]
 mod tests;
+mod writer;
 
 use context::{decode_events, replay_surface};
 
@@ -48,25 +48,6 @@ fn read_session_header(path: &Path) -> anyhow::Result<Option<Value>> {
     let mut header = String::new();
     input.read_line(&mut header)?;
     Ok(serde_json::from_str(&header).ok())
-}
-
-/// Best-effort reconstruction of dsh's project-dir slug (`--F-Miscellaneous-GitHub-mod-smali--`).
-fn project_slug(cwd: &str) -> String {
-    let mut out = String::new();
-    let mut last_sep = false;
-    for c in cwd.chars() {
-        if c.is_ascii_alphanumeric() || c == '.' {
-            out.push(c);
-            last_sep = false;
-        } else if c == ' ' {
-            out.push_str("~0020");
-            last_sep = false;
-        } else if !last_sep {
-            out.push('-');
-            last_sep = true;
-        }
-    }
-    format!("--{}--", out.trim_matches('-'))
 }
 
 impl DshProvider {
@@ -454,263 +435,6 @@ impl super::Provider for DshProvider {
     }
 
     fn write(&self, s: &Session, opts: &WriteOpts) -> anyhow::Result<WriteOutcome> {
-        let cwd = opts
-            .cwd
-            .clone()
-            .or_else(|| s.cwd.clone())
-            .unwrap_or_default();
-        // stable per source session so re-imports overwrite instead of duplicating
-        let new_id = uuid7(s.created_ms, &format!("dsh-import|{}", s.id));
-
-        let slug = project_slug(&cwd);
-        let dir = self.dsh_home.join("sessions").join(slug).join(&new_id);
-        let path = dir.join("session.v4.jsonl");
-
-        let mut header = json!({
-            "type": "session",
-            "version": 4,
-            "id": new_id,
-            "createdAt": s.created_ms,
-            "cwd": cwd,
-            "origin": "import",
-            "isSeeded": false,
-        });
-        if let Some(p) = &s.parent_session {
-            header["parentSession"] = json!(p);
-        }
-        if let Some(p) = &s.agent_preset {
-            header["agentPreset"] = json!(p);
-        }
-
-        let mut out = vec![header.to_string()];
-        let mut seq: i64 = 0;
-        let mut turn: i64 = 0;
-        let mut pending_reasoning: Option<(i64, String)> = None; // (time, text)
-
-        macro_rules! push {
-            ($time:expr, $obj:expr) => {{
-                let mut o = $obj;
-                if o.get("surfaceOp").is_none()
-                    && matches!(
-                        o["type"].as_str(),
-                        Some(
-                            "user/message"
-                                | "assistant/message"
-                                | "developer/message"
-                                | "system/message"
-                                | "tool/result"
-                        )
-                    )
-                {
-                    o["surfaceOp"] = json!("append");
-                }
-                o["seq"] = json!(seq);
-                o["time"] = json!($time);
-                seq += 1;
-                out.push(o.to_string());
-            }};
-        }
-
-        let write_events: Vec<&Event> = s
-            .events
-            .iter()
-            .chain(s.resume_events.iter().flatten())
-            .collect();
-        for (index, e) in write_events.into_iter().enumerate() {
-            if index == s.events.len() && s.resume_events.is_some() {
-                let bounds: Vec<i64> = out
-                    .iter()
-                    .skip(1)
-                    .filter_map(|ln| {
-                        let record: Value = serde_json::from_str(ln).ok()?;
-                        (record.get("surfaceOp").is_some())
-                            .then(|| record["seq"].as_i64())
-                            .flatten()
-                    })
-                    .collect();
-                let operation = match (bounds.first(), bounds.last()) {
-                    (Some(first), Some(last)) => {
-                        json!({"op":"replace", "startSeq":first, "endSeq":last})
-                    }
-                    _ => json!("append"),
-                };
-                pending_reasoning = None;
-                push!(
-                    s.updated_ms,
-                    json!({"type":"user/message", "surfaceOp":operation,
-                    "data":{"role":"user", "id":uuid7(s.updated_ms, "migration-resume"),
-                        "source":{"kind":"compact-checkpoint"},
-                        "content":[{"type":"text", "text":"The retained migration context follows; earlier entries are archival."}]}})
-                );
-            }
-            let time = s.event_ms(e, index as i64);
-            match &e.kind {
-                EventKind::TurnStart => {
-                    turn += 1;
-                    push!(time, json!({"type": "turn/start", "data": {"turn": turn}}));
-                }
-                EventKind::TurnEnd { reason } => {
-                    push!(
-                        time,
-                        json!({"type": "turn/end", "data": {"turn": turn, "reason": {"kind": reason.clone().unwrap_or_else(|| "end".into())}}})
-                    );
-                }
-                EventKind::Message {
-                    role,
-                    text,
-                    source_kind,
-                } => match role {
-                    Role::User => {
-                        push!(
-                            time,
-                            json!({
-                                "type": "user/message",
-                                "data": {
-                                    "content": [{"type": "text", "text": text}],
-                                    "source": {"kind": source_kind.clone().unwrap_or_else(|| "user".into())},
-                                    "role": "user",
-                                    "id": uuid7(time, &format!("dsh-user|{seq}")),
-                                },
-                                "surfaceOp": "append"
-                            })
-                        );
-                    }
-                    Role::Developer => {
-                        if source_kind.as_deref() == Some("system-prompt") {
-                            push!(
-                                time,
-                                json!({
-                                    "type": "system/message",
-                                    "data": {"turn": turn, "step": 1,
-                                             "message": {"role": "system", "content": [{"type": "text", "text": text}]}}
-                                })
-                            );
-                        } else {
-                            push!(
-                                time,
-                                json!({
-                                    "type": "developer/message",
-                                    "data": {"turn": turn, "step": 1,
-                                             "message": {"role": "developer", "source": {"kind": source_kind.clone().unwrap_or_else(|| "import".into())},
-                                                         "content": [{"type": "text", "text": text}]}}
-                                })
-                            );
-                        }
-                    }
-                    Role::Assistant => {
-                        let mut content = Vec::new();
-                        if let Some((_, r)) = pending_reasoning.take() {
-                            content.push(json!({"type": "reasoning", "text": r}));
-                        }
-                        content.push(json!({"type": "text", "text": text}));
-                        push!(
-                            time,
-                            json!({
-                                "type": "assistant/message",
-                                "data": {"turn": turn, "step": 1,
-                                         "message": {"role": "assistant", "source": {"kind": "model"}, "content": content}}
-                            })
-                        );
-                    }
-                },
-                EventKind::Reasoning { text } => {
-                    pending_reasoning = Some((time, text.clone()));
-                }
-                EventKind::ToolCall {
-                    call_id,
-                    name,
-                    arguments,
-                } => {
-                    push!(
-                        time,
-                        json!({
-                            "type": "tool/call",
-                            "data": {"turn": turn, "step": 1, "callId": call_id, "name": name, "arguments": arguments}
-                        })
-                    );
-                }
-                EventKind::ToolResult { call_id, text } => {
-                    push!(
-                        time,
-                        json!({
-                            "type": "tool/result",
-                            "data": {"turn": turn, "step": 1,
-                                     "message": {"role": "tool", "source": {"kind": "tool", "callId": call_id},
-                                                 "toolCallId": call_id, "content": [{"type": "text", "text": text}]}}
-                        })
-                    );
-                }
-                EventKind::Compaction { id, text } => {
-                    let cid = id
-                        .clone()
-                        .unwrap_or_else(|| uuid7(time, &format!("dsh-cmp|{seq}")));
-                    push!(
-                        time,
-                        json!({"type": "compaction/start", "data": {"compactionId": cid, "turn": turn}})
-                    );
-                    push!(
-                        time,
-                        json!({"type": "compaction/summary", "data": {"compactionId": cid, "summary": [{"type": "text", "text": text.clone().unwrap_or_default()}]}})
-                    );
-                    push!(
-                        time,
-                        json!({"type": "compaction/end", "data": {"compactionId": cid, "turn": turn}})
-                    );
-                }
-                EventKind::Meta { kind, data } => match kind.as_str() {
-                    "tool-registry" => {
-                        let mut content = Vec::new();
-                        for n in data
-                            .get("added")
-                            .and_then(|a| a.as_array())
-                            .into_iter()
-                            .flatten()
-                        {
-                            content.push(json!({"type": "tool-addition", "toolName": n}));
-                        }
-                        for n in data
-                            .get("removed")
-                            .and_then(|a| a.as_array())
-                            .into_iter()
-                            .flatten()
-                        {
-                            content.push(json!({"type": "tool-removal", "toolName": n}));
-                        }
-                        push!(
-                            time,
-                            json!({
-                                "type": "developer/message",
-                                "data": {"turn": turn, "step": 1, "headerSeq": seq,
-                                         "message": {"role": "developer", "source": {"kind": "tool-registry"}, "content": content}}
-                            })
-                        );
-                    }
-                    "goal" => {
-                        push!(
-                            time,
-                            json!({
-                                "type": "goal/change",
-                                "data": {"kind": "goal/change", "version": 1, "operation": "create",
-                                         "goal": {"id": uuid7(time, "dsh-goal"), "revision": 1,
-                                                  "objective": data.get("objective").cloned().unwrap_or(Value::Null),
-                                                  "phase": "active", "maxGoalRounds": 40}}
-                            })
-                        );
-                    }
-                    _ => {} // unknown meta: skip
-                },
-            }
-        }
-
-        if !opts.dry_run {
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(&path, out.join("\n") + "\n")?;
-        }
-        Ok(WriteOutcome {
-            provider: "dsh".into(),
-            location: path.to_string_lossy().to_string(),
-            native_id: new_id,
-            extra: json!({"note": "written as plain JSONL (dsh stores zstd); the harness reads both", "events": out.len()}),
-        })
+        writer::write(&self.dsh_home, s, opts)
     }
 }

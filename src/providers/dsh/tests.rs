@@ -85,3 +85,193 @@ fn native_folder_prefixes_and_parent_ids_preserve_legacy_discovery() {
     }
     std::fs::remove_dir_all(home).unwrap();
 }
+
+fn migration_fixture() -> Session {
+    use crate::ir::{Event, Role};
+
+    let user = |text: &str| {
+        Event::at(
+            None,
+            EventKind::Message {
+                role: Role::User,
+                text: text.into(),
+                source_kind: None,
+            },
+        )
+    };
+    Session {
+        source: "codex".into(),
+        id: "fixture".into(),
+        title: Some("Example migration".into()),
+        cwd: Some(
+            if cfg!(windows) {
+                "C:\\work\\sample_\u{03b2}"
+            } else {
+                "/work/sample_\u{03b2}"
+            }
+            .into(),
+        ),
+        agent_preset: None,
+        parent_session: None,
+        origin: None,
+        created_ms: 1000,
+        updated_ms: 2000,
+        events: vec![
+            Event::at(None, EventKind::TurnStart),
+            Event::at(
+                None,
+                EventKind::Message {
+                    role: Role::Developer,
+                    text: "Foreign context".into(),
+                    source_kind: Some("developer".into()),
+                },
+            ),
+            user("Original question"),
+            Event::at(
+                None,
+                EventKind::ToolCall {
+                    call_id: "read-1".into(),
+                    name: "read".into(),
+                    arguments: r#"{"path":"fixture"}"#.into(),
+                },
+            ),
+            Event::at(
+                None,
+                EventKind::ToolResult {
+                    call_id: "read-1".into(),
+                    text: "Saved tool output".into(),
+                },
+            ),
+            Event::at(
+                None,
+                EventKind::ToolCall {
+                    call_id: "incomplete".into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                },
+            ),
+            Event::at(None, EventKind::TurnEnd { reason: None }),
+        ],
+        resume_events: Some(vec![user("Retained question")]),
+        resume_context_unavailable: None,
+    }
+}
+
+#[test]
+fn normalized_migration_writes_checksummed_native_events_and_separate_retained_context() {
+    let home = tempfile::tempdir().unwrap();
+    let provider = DshProvider::new(home.path().to_path_buf());
+    let session = migration_fixture();
+    let outcome = provider.write(&session, &WriteOpts::default()).unwrap();
+    let path = Path::new(&outcome.location);
+    assert_eq!(path.file_name().unwrap(), "session.v4.jsonl.zstd");
+    assert!(path
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .ends_with(if cfg!(windows) {
+            "--C-work-sample_~03B2--"
+        } else {
+            "--work-sample_~03B2--"
+        }));
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(&bytes[..4], &[0x28, 0xb5, 0x2f, 0xfd]);
+    assert_ne!(bytes[4] & 4, 0, "Zstandard frame checksum flag");
+
+    let text = read_maybe_zstd(path).unwrap();
+    assert!(text.ends_with('\n'));
+    let mut lines = text.lines();
+    let header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(header["delegationDepth"], 0);
+    assert!(header.get("origin").is_none());
+    let events: Vec<Value> = lines
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events[0]["type"], "turn/start");
+    assert_eq!(events[1]["type"], "step/start");
+    assert_eq!(events[2]["type"], "system/message");
+    assert!(events
+        .iter()
+        .all(|event| event["type"] != "developer/message"));
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "tool/call")
+        .collect();
+    let results: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "tool/result")
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(results.len(), 1);
+    let call_id = &calls[0]["data"]["callId"];
+    let advertised = events
+        .iter()
+        .find(|event| event["type"] == "assistant/message")
+        .unwrap();
+    assert_eq!(advertised["data"]["message"]["content"][0]["id"], *call_id);
+    assert_eq!(results[0]["data"]["message"]["toolCallId"], *call_id);
+    assert_eq!(results[0]["sourceEventSeqs"][0], calls[0]["seq"]);
+    let checkpoint = events
+        .iter()
+        .find(|event| event["surfaceOp"]["op"] == "replace")
+        .unwrap();
+    assert!(!checkpoint["sourceEventSeqs"]
+        .as_array()
+        .unwrap()
+        .contains(&events[2]["seq"]));
+
+    let refs = provider.discover().unwrap();
+    assert_eq!(refs.len(), 1);
+    let restored = provider.read(&refs[0]).unwrap();
+    assert_eq!(
+        restored.first_user_text().as_deref(),
+        Some("Original question")
+    );
+    let retained = serde_json::to_string(&restored.resume_events).unwrap();
+    assert!(retained.contains("Retained question"));
+    assert!(!retained.contains("Original question"));
+    assert!(text.contains("Imported tool call read (incomplete)"));
+}
+
+#[test]
+fn normalized_migration_respects_store_encoding_and_refuses_mixed_libraries() {
+    let home = tempfile::tempdir().unwrap();
+    let provider = DshProvider::new(home.path().to_path_buf());
+    let existing = home.path().join("sessions/project/existing");
+    std::fs::create_dir_all(&existing).unwrap();
+    std::fs::write(existing.join("session.v4.jsonl"), b"existing").unwrap();
+    let dry_run = WriteOpts {
+        dry_run: true,
+        ..WriteOpts::default()
+    };
+    let planned = provider.write(&migration_fixture(), &dry_run).unwrap();
+    let path = Path::new(&planned.location);
+    assert_eq!(path.file_name().unwrap(), "session.v4.jsonl");
+    assert!(!path.exists());
+
+    std::fs::write(existing.join("session.v3.jsonl.zstd"), b"existing").unwrap();
+    let err = provider
+        .write(&migration_fixture(), &WriteOpts::default())
+        .unwrap_err();
+    assert!(err.to_string().contains("already mixes"));
+    assert!(!path.exists());
+}
+
+#[test]
+fn normalized_migration_does_not_overwrite_changed_destination_history() {
+    let home = tempfile::tempdir().unwrap();
+    let provider = DshProvider::new(home.path().to_path_buf());
+    let mut session = migration_fixture();
+    let opts = WriteOpts::default();
+    let outcome = provider.write(&session, &opts).unwrap();
+    let bytes = std::fs::read(&outcome.location).unwrap();
+    assert_eq!(
+        provider.write(&session, &opts).unwrap().location,
+        outcome.location
+    );
+    session.title = Some("Changed".into());
+    let err = provider.write(&session, &opts).unwrap_err();
+    assert!(err.to_string().contains("different history"));
+    assert_eq!(std::fs::read(&outcome.location).unwrap(), bytes);
+}

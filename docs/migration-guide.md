@@ -102,6 +102,8 @@ ZCode Desktop 3.17 keeps its sidebar in a separate task index. When that index e
 
 Source transcripts can retain records from before compaction. Sending that entire log on resume can exceed the model's context window. Claude's latest compact boundary, summary and declared preserved messages, DSH's ordered surface replacements, Codex's plaintext replacement history, and ZCode's persisted summaries are read as retained context.
 
+DSH imports use native v4 turns and record historical tool calls alongside their results. Imported instructions and incomplete tool operations stay readable in the conversation as historical context. The writer uses the destination library's existing encoding, defaults to checksummed Zstandard in a new library, and refuses mixed libraries. An identical import can be retried. If the destination history has changed, the writer reports a conflict. Reopen DSH Desktop to rescan the library.
+
 The DSH reader replays `surfaceOp` replacements in their actual context order and retains the tool calls paired with surviving results. The Codex writer keeps the full converted transcript for display and adds a native `compacted` record containing the retained context. Migration output reports `resume_context_items` and `resume_context_chars` when this metadata is available.
 
 Imported reasoning remains visible in the Codex transcript, while the resume checkpoint represents it as labeled assistant text. The normalized model cannot transfer the originating service's signed or encrypted hidden state. This applies to every source provider, including uncompacted sessions and normalized Codex reads. Replaying synthesized native reasoning can otherwise cause `unsupported_persisted_item_context` on a later response continuation.

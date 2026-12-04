@@ -301,7 +301,7 @@ fn claude_and_dsh_exports_resume_the_checkpoint_without_the_archive() {
         Box::new(DshProvider::new(fixture.dir.join("dsh"))) as Box<dyn Provider>,
     ] {
         let outcome = provider.write(&session, &WriteOpts::default()).unwrap();
-        let raw = std::fs::read_to_string(&outcome.location).unwrap();
+        let raw = crate::util::read_maybe_zstd(Path::new(&outcome.location)).unwrap();
         assert!(raw.contains("obsolete archived request"));
         let mut source = fixture.source.clone();
         source.id = outcome.native_id;

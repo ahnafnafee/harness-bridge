@@ -124,12 +124,14 @@ The script checks nested saved children, archive preservation, unavailable-conte
 
 The release workflow builds Windows x64, Linux x64 and macOS Apple Silicon with both interfaces. Each runner tests the Rust library, then verifies the packaged archive's checksum, contents, executable architecture and version. The extracted executable also runs the workbench API probe against temporary stores; its served icon and fonts must match the packaged files.
 
-Run the workflow manually with a version such as `v0.5.1` to validate all three packages without creating a release. A `v*` tag runs the same checks and prepares a draft containing the archives and `sha256sums.txt`. Download and inspect those assets before publishing the draft. The workflow does not publish a release automatically.
+The App version workflow checks pushes and merges to `main` for changes to the application, its dependencies, or bundled assets. It applies the highest Conventional Commit bump since the last version commit. A breaking change bumps the major version, a feature bumps the minor version, and other app changes bump the patch version. Documentation and workflow changes alone leave the version unchanged. Each bump updates the app entries in `Cargo.toml` and `Cargo.lock` together.
+
+Run the Release workflow manually to validate all three packages using the checked-out Cargo version. An optional version input must match that version. A matching `v*` tag runs the same checks and prepares a draft containing the archives and `sha256sums.txt`. Download and inspect those assets before publishing the draft.
 
 To verify a downloaded archive locally, use Python 3.12 or newer:
 
 ```sh
-python scripts/verify_release.py harness-bridge-v0.5.1-x86_64-pc-windows-msvc.zip --version 0.5.1 --checksums sha256sums.txt --smoke
+python scripts/verify_release.py harness-bridge-v0.5.2-x86_64-pc-windows-msvc.zip --version 0.5.2 --checksums sha256sums.txt --smoke
 ```
 
 Select the archive for your platform when using `--smoke`. Omit that flag to check another platform's archive without executing it. The binary itself does not require Python.

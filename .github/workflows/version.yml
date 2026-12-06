@@ -1,0 +1,55 @@
+name: App version
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Bump the app version
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            base=$(git rev-parse FETCH_HEAD)
+            git switch --detach "$base"
+            version=$(python scripts/bump_version.py --apply)
+            if [[ -z "$version" ]]; then
+              echo "No unversioned app changes."
+              exit 0
+            fi
+
+            git add Cargo.toml Cargo.lock
+            git commit -m "chore(release): bump version to v$version"
+            if git push origin HEAD:refs/heads/main; then
+              exit 0
+            fi
+
+            # Another push may have arrived while the version was calculated.
+            # Recalculate from that tip. Fail immediately on other push errors.
+            remote=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+            if [[ "$remote" == "$base" ]]; then
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          echo "main kept moving while the version was being updated." >&2
+          exit 1

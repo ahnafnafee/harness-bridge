@@ -7,7 +7,7 @@
 **Move AI coding sessions between tools.**<br>
 Native session migration for **Codex, Claude Code, Qoder CLI, DeepSeek Harness, ZCode and Antigravity**.
 
-[**Quick start**](#quick-start) · [**Supported tools**](#supported-tools) · [**Documentation**](#documentation) · [**Changelog**](docs/releases/v0.5.1.md) · [**Feedback**][issues]
+[**Quick start**](#quick-start) · [**Supported tools**](#supported-tools) · [**Documentation**](#documentation) · [**Changelog**](docs/releases/v0.5.2.md) · [**Feedback**][issues]
 
 [![Build][build-badge]][build] [![Release][release-badge]][releases] [![Rust][rust-badge]](https://www.rust-lang.org/) [![License][license-badge]](LICENSE)<br>
 [![Stars][stars-badge]][stars] [![Issues][issues-badge]][issues]
@@ -54,6 +54,12 @@ Both interfaces are included. [SHA-256 checksums](https://github.com/ahnafnafee/
 
 ```sh
 cargo install --locked --git https://github.com/ahnafnafee/harness-bridge --tag v0.5.1 --features web-ui
+```
+
+To install the latest changes from `main`:
+
+```sh
+cargo install --locked --git https://github.com/ahnafnafee/harness-bridge --branch main --features web-ui
 ```
 
 For a smaller terminal-only build, omit `--features web-ui`.
@@ -185,6 +191,7 @@ For reasoning replay, native storage formats, Codex sidebar behavior and provide
 | [Session migration](docs/migration-guide.md) | CLI options, web exports, compaction, Codex resume and child sessions. |
 | [Portable file format](docs/portable-format.md) | Versioned exports, checksums, receiver requirements and recovery. |
 | [Development](docs/development.md) | Architecture, provider implementations and isolated validation. |
+| [0.5.2 release notes](docs/releases/v0.5.2.md) | Native DSH session imports and automatic versioning on main. |
 | [0.5.1 release notes](docs/releases/v0.5.1.md) | ZCode Desktop discovery and resume checkpoint fixes. |
 | [0.5.0 release notes](docs/releases/v0.5.0.md) | Terminal workbench, GPUI Kit browser UI and Qoder support. |
 

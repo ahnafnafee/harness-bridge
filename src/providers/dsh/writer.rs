@@ -557,15 +557,16 @@ fn register(dsh_home: &Path, id: &str, cwd: &str, title: Option<&str>, updated_m
             .expect("workspace object");
         if workspace.get("path").is_none() {
             workspace.insert("path".to_string(), json!(cwd));
-            workspace.insert(
-                "title".to_string(),
-                json!(
-                    Path::new(cwd)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().to_string())
-                        .unwrap_or_else(|| cwd.to_string())
-                ),
-            );
+            // A cwd string can carry another platform's separators (a Windows
+            // path imported on Linux), so the project folder is the last
+            // segment by either separator, not only the native one.
+            let title = cwd
+                .trim_end_matches(['\\', '/'])
+                .rsplit(['\\', '/'])
+                .next()
+                .filter(|segment| !segment.is_empty())
+                .unwrap_or(cwd);
+            workspace.insert("title".to_string(), json!(title));
             workspace.insert("createdAt".to_string(), json!(now));
         }
         workspace.insert("updatedAt".to_string(), json!(now));

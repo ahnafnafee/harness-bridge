@@ -258,6 +258,15 @@ fn normalized_migration_respects_store_encoding_and_refuses_mixed_libraries() {
     assert!(!path.exists());
 }
 
+/// The destination cwd of [`migration_fixture`], per platform.
+fn fixture_cwd() -> &'static str {
+    if cfg!(windows) {
+        "C:\\work\\sample_\u{03b2}"
+    } else {
+        "/work/sample_\u{03b2}"
+    }
+}
+
 #[test]
 fn imports_register_with_the_desktop_workspace_sidebar() {
     let home = tempfile::tempdir().unwrap();
@@ -272,7 +281,7 @@ fn imports_register_with_the_desktop_workspace_sidebar() {
     let workspaces = store["tables"]["workspaces"].as_object().unwrap();
     assert_eq!(workspaces.len(), 1, "one workspace per destination folder");
     let (key, workspace) = workspaces.iter().next().unwrap();
-    assert_eq!(workspace["path"].as_str(), Some("C:\\work\\sample_\u{03b2}"));
+    assert_eq!(workspace["path"].as_str(), Some(fixture_cwd()));
     assert_eq!(workspace["title"].as_str(), Some("sample_\u{03b2}"));
     assert_eq!(workspace["sessionIds"].as_array().unwrap(), &vec![json!(id)]);
     assert!(store["global"]["workspaceIds"]
@@ -291,7 +300,7 @@ fn imports_register_with_the_desktop_workspace_sidebar() {
     );
     assert_eq!(
         entry["record"]["rows"]["workingDirectory"]["val"].as_str(),
-        Some("C:\\work\\sample_\u{03b2}")
+        Some(fixture_cwd())
     );
     assert_eq!(
         entry["record"]["rows"]["sessionListMetadata"]["val"]["lastPromptAt"]
@@ -323,12 +332,14 @@ fn registration_reuses_an_existing_workspace_case_insensitively() {
     let storages = home.path().join("storages");
     std::fs::create_dir_all(&storages).unwrap();
     let workspace_path = storages.join("workspace.json");
+    // a differently-cased seed must still match the fixture cwd
+    let seed_path = fixture_cwd().to_uppercase();
     std::fs::write(
         &workspace_path,
         json!({
             "unit": {"name": "workspace", "version": 2},
             "global": {"initialized": true, "workspaceIds": ["w1"], "archivedSessionIds": [], "pinnedSessionIds": []},
-            "tables": {"workspaces": {"w1": {"path": "c:\\WORK\\SAMPLE_\u{03b2}", "title": "Kept title",
+            "tables": {"workspaces": {"w1": {"path": seed_path, "title": "Kept title",
                 "sessionIds": ["session-other"], "createdAt": "seed", "updatedAt": "seed"}}}
         })
         .to_string(),
@@ -345,7 +356,7 @@ fn registration_reuses_an_existing_workspace_case_insensitively() {
     assert_eq!(workspaces.len(), 1, "the existing workspace is reused");
     let workspace = &workspaces["w1"];
     assert_eq!(workspace["title"].as_str(), Some("Kept title"));
-    assert_eq!(workspace["path"].as_str(), Some("c:\\WORK\\SAMPLE_\u{03b2}"));
+    assert_eq!(workspace["path"].as_str(), Some(seed_path.as_str()));
     assert_eq!(
         workspace["sessionIds"].as_array().unwrap(),
         &vec![json!("session-other"), json!(outcome.native_id)]

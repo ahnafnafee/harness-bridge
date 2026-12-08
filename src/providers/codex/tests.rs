@@ -585,3 +585,43 @@ fn dsh_replacements_become_a_native_resume_checkpoint() {
     assert!(summary_pos < request_pos);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn compressed_rollouts_join_discovery_and_serve_as_the_desktop_template() {
+    let dir = std::env::temp_dir().join(format!(
+        "hb-codex-zst-{}",
+        uuid7(chrono::Utc::now().timestamp_millis(), "codex-zst")
+    ));
+    let sessions = dir.join("sessions").join("2026").join("12").join("08");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let meta = json!({"type":"session_meta","payload":{
+        "id":"11111111-2222-3333-4444-555555555555",
+        "timestamp":"2026-12-08T00:00:00Z","cwd":"D:\\work",
+        "originator":"Codex Desktop","thread_source":"user","base_instructions":{}}});
+    let turn = json!({"type":"turn_context","payload":{"cwd":"D:\\work"}});
+    let text = [meta, turn]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n") + "\n";
+    std::fs::write(
+        sessions.join(
+            "rollout-2026-12-08T00-00-00-11111111-2222-3333-4444-555555555555.jsonl.zst",
+        ),
+        zstd::stream::encode_all(text.as_bytes(), 3).unwrap(),
+    )
+    .unwrap();
+
+    let provider = CodexProvider::new(dir.clone());
+    let references = provider.discover().unwrap();
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0].id, "11111111-2222-3333-4444-555555555555");
+    assert_eq!(references[0].cwd.as_deref(), Some("D:\\work"));
+
+    // the same compressed file serves as the desktop template for writes
+    let (reference_meta, turn_ctx, ctx_window) = provider.find_desktop_reference().unwrap();
+    assert_eq!(reference_meta["originator"].as_str(), Some("Codex Desktop"));
+    assert_eq!(turn_ctx["cwd"].as_str(), Some("D:\\work"));
+    assert_eq!(ctx_window, 258400);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

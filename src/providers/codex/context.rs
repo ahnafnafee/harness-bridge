@@ -1,6 +1,6 @@
 use super::{content_texts, join_text, parse_iso_ms};
 use crate::ir::{Event, EventKind, Role};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[derive(Debug)]
 pub(super) struct UnavailableContext {
@@ -77,6 +77,24 @@ pub(super) fn agent_message(
     Ok((event, encrypted))
 }
 
+/// Flatten an `additional_tools` catalog into the tool names it declares,
+/// recursing through namespaces.
+fn tool_catalog(item: &Value) -> Value {
+    fn walk(value: &Value, names: &mut Vec<String>) {
+        if let Some(tools) = value.get("tools").and_then(Value::as_array) {
+            for tool in tools {
+                if let Some(name) = tool.get("name").and_then(Value::as_str) {
+                    names.push(name.to_string());
+                }
+                walk(tool, names);
+            }
+        }
+    }
+    let mut names = Vec::new();
+    walk(item, &mut names);
+    json!({"names": names})
+}
+
 fn decode(item: &Value, ts: Option<i64>) -> anyhow::Result<Option<Event>> {
     let kind = match item.get("type").and_then(Value::as_str) {
         Some("agent_message") => {
@@ -115,22 +133,38 @@ fn decode(item: &Value, ts: Option<i64>) -> anyhow::Result<Option<Event>> {
                 .unwrap_or("{}")
                 .into(),
         },
-        Some("function_call_output" | "custom_tool_call_output") => EventKind::ToolResult {
-            call_id: item["call_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Codex context tool result has no call_id"))?
-                .into(),
-            text: item["output"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| join_text(&content_texts(item.get("output")))),
-        },
+        Some("function_call_output" | "custom_tool_call_output") => {
+            // Delegation receipts can arrive without a call_id: their call was
+            // an app-level item the transcript reader skips as well, so the
+            // retained context stays consistent with the archive. A result
+            // without either id stays malformed.
+            if let Some(call_id) = item["call_id"].as_str() {
+                EventKind::ToolResult {
+                    call_id: call_id.into(),
+                    text: item["output"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| join_text(&content_texts(item.get("output")))),
+                }
+            } else if item.get("id").is_some() {
+                return Ok(None);
+            } else {
+                anyhow::bail!("Codex context tool result has no call_id")
+            }
+        }
         Some("compaction") => {
             return Err(UnavailableContext::new(
                 "encrypted Codex compaction has no portable plaintext replacement_history",
             )
             .into())
         }
+        // A tool declaration catalog (namespaces of custom/namespace tools).
+        // It declares the tool surface rather than conversation, so it travels
+        // as a structured registry note instead of failing the decode.
+        Some("additional_tools") => EventKind::Meta {
+            kind: "tool-registry".into(),
+            data: tool_catalog(item),
+        },
         Some(other) => anyhow::bail!(
             "unsupported Codex resume-context item {other:?}; refusing to discard active context"
         ),
@@ -381,6 +415,44 @@ mod tests {
                 resume_events(&json!({"type":"compacted","payload":payload}).to_string()).is_err()
             );
         }
+    }
+
+    #[test]
+    fn delegation_receipts_without_a_call_id_stay_out_of_the_retained_context() {
+        let text = lines(&[json!({"type":"compacted","payload":{"replacement_history":[
+            {"type":"function_call_output","id":"fco_1","name":"send_message_to_thread",
+             "namespace":"codex_app","output":"delegated answer"},
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"summary"}]}
+        ]}})]);
+        let context = resume_events(&text).unwrap().unwrap();
+        let serialized = serde_json::to_string(&context).unwrap();
+        assert!(serialized.contains("summary"));
+        assert!(!serialized.contains("delegated answer"));
+    }
+
+    #[test]
+    fn additional_tools_travel_as_a_registry_note() {
+        let catalog = json!({"type":"additional_tools","id":"at_1","role":"developer","tools":[
+            {"type":"namespace","name":"functions","description":"","tools":[
+                {"type":"custom","name":"exec","description":"Run JavaScript"},
+                {"type":"custom","name":"shell","description":"Run shell"}]}]});
+        let text = [
+            json!({"type":"compacted","payload":{"replacement_history":[
+                catalog,
+                {"type":"message","role":"user","content":[{"type":"input_text","text":"summary"}]}
+            ]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"continue"}]}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+        let context = resume_events(&text).unwrap().unwrap();
+        let serialized = serde_json::to_string(&context).unwrap();
+        assert!(serialized.contains("tool-registry"));
+        assert!(serialized.contains("\"exec\"") && serialized.contains("\"shell\""));
+        assert!(serialized.contains("continue"));
     }
 
     #[test]

@@ -158,8 +158,11 @@ mod glob {
             let p = entry?.path();
             if p.is_dir() {
                 out.extend(walk(&p)?);
-            } else if p.extension().map(|e| e == "jsonl").unwrap_or(false) {
-                out.push(p);
+            } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                // Codex Desktop compresses most rollouts; both forms are read.
+                if name.ends_with(".jsonl") || name.ends_with(".jsonl.zst") {
+                    out.push(p);
+                }
             }
         }
         Ok(out)
@@ -172,10 +175,18 @@ mod glob {
         let mut f = std::fs::File::open(path).ok()?;
         let mut buf = vec![0u8; 128 * 1024];
         let n = f.read(&mut buf).ok()?;
-        String::from_utf8_lossy(&buf[..n])
-            .lines()
-            .next()
-            .map(str::to_string)
+        buf.truncate(n);
+        let mut reader: Box<dyn std::io::BufRead> = if buf.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+            Box::new(std::io::BufReader::new(
+                zstd::stream::read::Decoder::with_buffer(std::io::BufReader::new(buf.as_slice()))
+                    .ok()?,
+            ))
+        } else {
+            Box::new(std::io::BufReader::new(buf.as_slice()))
+        };
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        Some(line)
     }
 }
 
@@ -425,6 +436,7 @@ impl super::Provider for CodexProvider {
                 .to_string();
             let id = name
                 .trim_start_matches("rollout-")
+                .trim_end_matches(".jsonl.zst")
                 .trim_end_matches(".jsonl")
                 .rsplit('-')
                 .take(5)

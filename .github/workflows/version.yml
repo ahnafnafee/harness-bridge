@@ -27,6 +27,20 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
+          # A release is tagged once its notes exist: the bump commit itself when
+          # the notes are already committed, otherwise the push that adds them.
+          # The tag runs the Release workflow, which prepares the draft.
+          tag_release() {
+            local tag="v$1"
+            [[ -f "docs/releases/$tag.md" ]] || return 0
+            if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null 2>&1; then
+              return 0
+            fi
+            git tag -a "$tag" -m "harness-bridge $tag"
+            git push origin "refs/tags/$tag" ||
+              echo "tag $tag raced with another run; skipping"
+          }
+
           for attempt in 1 2 3 4 5; do
             git fetch origin main
             base=$(git rev-parse FETCH_HEAD)
@@ -34,12 +48,15 @@ jobs:
             version=$(python scripts/bump_version.py --apply)
             if [[ -z "$version" ]]; then
               echo "No unversioned app changes."
+              current=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+              tag_release "$current"
               exit 0
             fi
 
             git add Cargo.toml Cargo.lock
             git commit -m "chore(release): bump version to v$version"
             if git push origin HEAD:refs/heads/main; then
+              tag_release "$version"
               exit 0
             fi
 

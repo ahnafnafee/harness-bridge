@@ -20,7 +20,33 @@ import threading
 import time
 
 
-def verify(codex, rollout, max_input_chars, timeout, expected_texts=()):
+def copy_rollout(home, rollout):
+    """Copy one rollout into the isolated home, retagged for the local stub.
+
+    Returns the thread id and the path of the copy. Source bytes and all
+    transcript/context items stay unchanged.
+    """
+    with rollout.open(encoding="utf-8") as source:
+        thread_id = json.loads(source.readline())["payload"]["id"]
+    # Native discovery expects a rollout filename, including when the input
+    # is a backup or repair candidate named differently from the live file.
+    name = rollout.name if rollout.name.startswith("rollout-") else f"rollout-2000-01-01T00-00-00-{thread_id}.jsonl"
+    target = home / "sessions" / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Recent app-server builds reject a provider change on resume.
+    copied = []
+    for line in rollout.read_text(encoding="utf-8").split("\n"):
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if record.get("type") == "session_meta":
+            record["payload"]["model_provider"] = "resume_probe"
+        copied.append(json.dumps(record, ensure_ascii=False))
+    target.write_text("\n".join(copied) + "\n", encoding="utf-8")
+    return thread_id, target
+
+
+def verify(codex, rollout, max_input_chars, timeout, expected_texts=(), resume_first=()):
     captured = queue.Queue()
     persisted = {}
     request_number = 0
@@ -94,26 +120,8 @@ def verify(codex, rollout, max_input_chars, timeout, expected_texts=()):
 
     with tempfile.TemporaryDirectory(prefix="hb-resume-probe-") as temporary:
         home = Path(temporary)
-        with rollout.open(encoding="utf-8") as source:
-            thread_id = json.loads(source.readline())["payload"]["id"]
-        # Native discovery expects a rollout filename, including when the input
-        # is a backup or repair candidate named differently from the live file.
-        name = rollout.name if rollout.name.startswith("rollout-") else f"rollout-2000-01-01T00-00-00-{thread_id}.jsonl"
-        target = home / "sessions" / name
-        target.parent.mkdir()
-        shutil.copyfile(rollout, target)
-        # Recent app-server builds reject a provider change on resume. Retag
-        # only this disposable copy to the local stub, leaving source bytes and
-        # all transcript/context items unchanged.
-        copied = []
-        for line in target.read_text(encoding="utf-8").split("\n"):
-            if not line.strip():
-                continue
-            record = json.loads(line)
-            if record.get("type") == "session_meta":
-                record["payload"]["model_provider"] = "resume_probe"
-            copied.append(json.dumps(record, ensure_ascii=False))
-        target.write_text("\n".join(copied) + "\n", encoding="utf-8")
+        thread_id, target = copy_rollout(home, rollout)
+        parents = [copy_rollout(home, parent) for parent in resume_first]
         workspace = home / "workspace"
         workspace.mkdir()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -173,14 +181,20 @@ plugins = false
                 send("initialize", {"clientInfo": {"name": "resume_probe", "version": "1.0"}, "capabilities": {"experimentalApi": True}}, 1)
                 result(1)
                 send("initialized", {})
+                # A multi-agent sub-agent resumes only after its parent is loaded.
+                for number, (parent_id, parent_path) in enumerate(parents, start=2):
+                    send("thread/resume", {"threadId": parent_id, "path": str(parent_path), "cwd": str(workspace),
+                                           "modelProvider": "resume_probe", "model": "gpt-6.1-sol", "excludeTurns": True}, number)
+                    result(number)
+                offset = len(parents)
                 send("thread/resume", {"threadId": thread_id, "path": str(target), "cwd": str(workspace),
-                                       "modelProvider": "resume_probe", "model": "gpt-6.1-sol", "excludeTurns": True}, 2)
-                result(2)
-                send("thread/turns/list", {"threadId": thread_id, "limit": 100}, 3)
-                turns = result(3)
+                                       "modelProvider": "resume_probe", "model": "gpt-6.1-sol", "excludeTurns": True}, 2 + offset)
+                result(2 + offset)
+                send("thread/turns/list", {"threadId": thread_id, "limit": 100}, 3 + offset)
+                turns = result(3 + offset)
                 print(f"Resumed {len(turns.get('data', []))} displayed turns", flush=True)
-                send("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": "resume", "text_elements": []}]}, 4)
-                result(4)
+                send("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": "resume", "text_elements": []}]}, 4 + offset)
+                result(4 + offset)
                 deadline = time.monotonic() + timeout
                 errors = []
                 completed = None
@@ -225,7 +239,10 @@ if __name__ == "__main__":
     parser.add_argument("--codex", default=shutil.which("codex"), help="Codex executable path")
     parser.add_argument("--max-input-chars", type=int, default=1_000_000, help="Local request size limit; this is not a token estimate")
     parser.add_argument("--timeout", type=int, default=45)
+    parser.add_argument("--resume-first", type=Path, action="append", default=[],
+                        help="Rollout of a parent thread to load before the probed one; repeat for each ancestor")
     arguments = parser.parse_args()
     if not arguments.codex:
         parser.error("Codex is not on PATH; pass --codex")
-    verify(arguments.codex, arguments.rollout.resolve(), arguments.max_input_chars, arguments.timeout)
+    verify(arguments.codex, arguments.rollout.resolve(), arguments.max_input_chars, arguments.timeout,
+           resume_first=[parent.resolve() for parent in arguments.resume_first])

@@ -6,7 +6,26 @@ use crate::ir::{Event, EventKind, Role, Session};
 use crate::util::uuid7;
 use serde_json::{json, Value};
 
+/// A summary that the source kept as text. The label tells the model and the
+/// reader that the text replaces the context before it.
+fn compaction_text(text: &str) -> String {
+    format!("[compacted context]\n\n{text}")
+}
+
 pub(super) fn transcript_item(s: &Session, event: &Event, ms: i64, ordinal: i64) -> Option<Value> {
+    // The transcript keeps the summary as a model message. The visible
+    // transcript shows the compaction marker only, so the summary does not
+    // appear as a prompt of the user.
+    if let EventKind::Compaction {
+        text: Some(text), ..
+    } = &event.kind
+    {
+        return Some(message(
+            &uuid7(ms, &format!("cmp|{}|{ordinal}", s.id)),
+            Role::User,
+            &compaction_text(text),
+        ));
+    }
     let seed = match &event.kind {
         EventKind::Message { .. } => "msg",
         EventKind::Reasoning { .. } => "rs",
@@ -25,6 +44,15 @@ pub(super) fn transcript_item(s: &Session, event: &Event, ms: i64, ordinal: i64)
 pub(super) fn resume_item(s: &Session, event: &Event, ms: i64, ordinal: usize) -> Option<Value> {
     // Surface replay contains model messages and tool pairs, not archive telemetry.
     match &event.kind {
+        // A checkpoint of the source starts with its summary; without that
+        // text the model would resume without the earlier context
+        EventKind::Compaction {
+            text: Some(text), ..
+        } => Some(message(
+            &uuid7(ms, &format!("resume-item|{}|{ordinal}", s.id)),
+            Role::User,
+            &compaction_text(text),
+        )),
         EventKind::Message { .. } | EventKind::ToolCall { .. } | EventKind::ToolResult { .. } => {
             encode(
                 &event.kind,

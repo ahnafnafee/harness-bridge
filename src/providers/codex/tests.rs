@@ -299,6 +299,120 @@ fn imported_reasoning_uses_text_context_without_losing_archive() {
 }
 
 #[test]
+fn compaction_summaries_stay_in_the_transcript_and_the_checkpoint() {
+    let dir = std::env::temp_dir().join(format!(
+        "hb-compaction-{}",
+        uuid7(chrono::Utc::now().timestamp_millis(), "portable-compaction")
+    ));
+    let provider = reasoning_template(&dir);
+    let message = |ms: i64, role: Role, text: &str| {
+        Event::at(
+            Some(ms),
+            EventKind::Message {
+                role,
+                text: text.into(),
+                source_kind: None,
+            },
+        )
+    };
+    let events = vec![
+        message(1001, Role::User, "first task"),
+        message(1002, Role::Assistant, "first answer"),
+        Event::at(
+            Some(1003),
+            EventKind::Compaction {
+                id: None,
+                text: Some("summary of the earlier work".into()),
+            },
+        ),
+        message(1004, Role::User, "next task"),
+        message(1005, Role::Assistant, "next answer"),
+        // a marker that holds no summary adds no message
+        Event::at(
+            Some(1006),
+            EventKind::Compaction {
+                id: None,
+                text: None,
+            },
+        ),
+    ];
+    for checkpointed in [false, true] {
+        let session = Session {
+            source: "zcode".into(),
+            id: format!("zcode-summary-{checkpointed}"),
+            title: None,
+            cwd: Some("test".into()),
+            agent_preset: None,
+            parent_session: None,
+            origin: None,
+            created_ms: 1000,
+            updated_ms: 1006,
+            events: events.clone(),
+            resume_context_unavailable: None,
+            resume_events: checkpointed.then(|| events[2..].to_vec()),
+        };
+        let outcome = provider.write(&session, &WriteOpts::default()).unwrap();
+        let records: Vec<Value> = std::fs::read_to_string(&outcome.location)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        fn text(record: &Value) -> &str {
+            record["payload"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+        }
+        fn item_text(item: &Value) -> &str {
+            item["content"][0]["text"].as_str().unwrap_or_default()
+        }
+        let summaries: Vec<&Value> = records
+            .iter()
+            .filter(|record| {
+                record["type"] == "response_item"
+                    && text(record)
+                        .starts_with("[compacted context]\n\nsummary of the earlier work")
+            })
+            .collect();
+        assert_eq!(summaries.len(), 1);
+        // the visible transcript shows the marker only, not a prompt of the user
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| record["payload"]["item"]["type"] == "UserMessage")
+                .count(),
+            2
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| record["payload"]["item"]["type"] == "ContextCompaction")
+                .count(),
+            2
+        );
+        match records
+            .iter()
+            .rev()
+            .find(|record| record["type"] == "compacted")
+        {
+            Some(checkpoint) => {
+                assert!(checkpointed);
+                let history = checkpoint["payload"]["replacement_history"]
+                    .as_array()
+                    .unwrap();
+                // the provenance note of the import comes first, and the marker
+                // without a summary adds nothing
+                assert_eq!(history.len(), 4);
+                assert!(item_text(&history[1])
+                    .starts_with("[compacted context]\n\nsummary of the earlier work"));
+                assert_eq!(item_text(history.last().unwrap()), "next answer");
+            }
+            None => assert!(!checkpointed),
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn zcode_reasoning_import_does_not_invent_native_hidden_state() {
     use crate::providers::zcode::ZcodeProvider;
     let dir = std::env::temp_dir().join(format!(

@@ -7,6 +7,7 @@
 
 use crate::ir::{Event, EventKind, Role, Session, SessionRef, WriteOpts, WriteOutcome};
 use crate::util::{claude_slug, uuid7};
+use anyhow::Context;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -336,11 +337,15 @@ impl super::Provider for ClaudeProvider {
     }
 
     fn write(&self, s: &Session, opts: &WriteOpts) -> anyhow::Result<WriteOutcome> {
+        // Claude Code finds a session through the folder of its project; an
+        // empty folder would put the transcript directly under `projects`
         let cwd = opts
             .cwd
-            .clone()
-            .or_else(|| s.cwd.clone())
-            .unwrap_or_default();
+            .as_deref()
+            .or(s.cwd.as_deref())
+            .filter(|cwd| !cwd.trim().is_empty())
+            .map(str::to_string)
+            .context("Claude Code needs a destination folder; pass --cwd")?;
         let session_id = uuid7(
             s.created_ms,
             &format!("harness-bridge/v1|{}|{}", s.source, s.id),

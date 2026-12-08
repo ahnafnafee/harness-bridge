@@ -600,3 +600,37 @@ fn uncompacted_foreign_reasoning_uses_plain_text_in_claude_context() {
     assert!(!raw.contains("\"thinking\""));
     assert!(!raw.contains("\"signature\""));
 }
+
+#[test]
+fn a_session_without_a_folder_needs_a_destination_folder() {
+    let fixture = Fixture::new(&[message("root", "user", json!("hello"))]);
+    let mut session = fixture.read().unwrap();
+    session.cwd = None;
+    let provider = ClaudeProvider::new(fixture.dir.join("target"));
+    // an empty folder would put the transcript directly under `projects`, where
+    // neither Claude Code nor the reader looks for sessions
+    let refused = |opts: &WriteOpts| provider.write(&session, opts).unwrap_err().to_string();
+    assert!(refused(&WriteOpts::default()).contains("Claude Code needs a destination folder"));
+    assert!(refused(&WriteOpts {
+        dry_run: true,
+        ..WriteOpts::default()
+    })
+    .contains("Claude Code needs a destination folder"));
+    let outcome = provider
+        .write(
+            &session,
+            &WriteOpts {
+                cwd: Some("D:\\work\\demo".into()),
+                ..WriteOpts::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(outcome.extra["slug"], "D--work-demo");
+    let written = fixture
+        .dir
+        .join("target")
+        .join("projects")
+        .join("D--work-demo")
+        .join(format!("{}.jsonl", outcome.native_id));
+    assert!(written.exists());
+}

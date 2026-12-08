@@ -435,6 +435,185 @@ fn encode(header: &Value, events: &[Value], encoding: Encoding) -> Result<Vec<u8
     Ok(compressed)
 }
 
+/// The desktop workspace sidebar lists `storages/workspace.json`
+/// `tables.workspaces[].sessionIds` and takes each title from the session's
+/// `storages/session_projcache/sessions/<id>.json` entry, so an imported
+/// session that only has a transcript folder never shows up under its
+/// project. Register the import the way the app registers its own sessions.
+/// Legacy imports used the bare id next to the bare transcript folder, so
+/// follow that convention instead of inventing a `session-` prefixed twin.
+fn register(dsh_home: &Path, id: &str, cwd: &str, title: Option<&str>, updated_ms: i64) -> Result<()> {
+    let storages = dsh_home.join("storages");
+
+    // projcache entry: patch the display rows and keep everything the
+    // desktop may already have written (telemetry, presets, model choice).
+    let cache_dir = storages.join("session_projcache").join("sessions");
+    let cache_path = cache_dir.join(format!("{id}.json"));
+    let mut record = fs::read_to_string(&cache_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(|value| value.is_object())
+        .unwrap_or_else(|| json!({"record": {}}));
+    {
+        let rows = record
+            .as_object_mut()
+            .expect("JSON object")
+            .entry("record".to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("record object")
+            .entry("rows".to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("rows object");
+        if let Some(title) = title {
+            let row = rows.entry("title".to_string()).or_insert_with(|| json!({}));
+            if row
+                .get("val")
+                .and_then(Value::as_str)
+                .is_none_or(|val| val.trim().is_empty())
+            {
+                row["ver"] = json!(1);
+                row["seq"] = json!(0);
+                row["val"] = json!(title);
+            }
+        }
+        let working_directory = rows
+            .entry("workingDirectory".to_string())
+            .or_insert_with(|| json!({}));
+        if working_directory.get("val").and_then(Value::as_str).is_none() {
+            working_directory["ver"] = json!(1);
+            working_directory["seq"] = json!(0);
+            working_directory["val"] = json!(cwd);
+        }
+        let metadata = rows
+            .entry("sessionListMetadata".to_string())
+            .or_insert_with(|| json!({}));
+        metadata["ver"] = json!(1);
+        metadata["seq"] = json!(0);
+        let value = metadata
+            .as_object_mut()
+            .expect("metadata object")
+            .entry("val".to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("metadata object");
+        value.insert("blank".to_string(), json!(false));
+        let prior = value.get("lastPromptAt").and_then(Value::as_i64).unwrap_or(0);
+        value.insert("lastPromptAt".to_string(), json!(prior.max(updated_ms)));
+    }
+    fs::create_dir_all(&cache_dir)?;
+    fs::write(&cache_path, serde_json::to_string_pretty(&record)?)?;
+
+    // workspace registry: join (or create) the workspace of the destination
+    // directory, case-insensitively, and keep a first backup like the preset
+    // port does.
+    let workspace_path = storages.join("workspace.json");
+    let mut store = fs::read_to_string(&workspace_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(|value| value.is_object())
+        .unwrap_or_else(|| {
+            json!({
+                "unit": {"name": "workspace", "version": 2},
+                "global": {"initialized": true, "workspaceIds": [], "archivedSessionIds": [], "pinnedSessionIds": []},
+                "tables": {"workspaces": {}}
+            })
+        });
+    let now = chrono::DateTime::from_timestamp_millis(updated_ms)
+        .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_else(|| updated_ms.to_string());
+    let workspace_key = {
+        let normalize = |path: &str| {
+            path.trim_end_matches(['\\', '/'])
+                .replace('\\', "/")
+                .to_lowercase()
+        };
+        let want = normalize(cwd);
+        let root = store.as_object_mut().expect("JSON object");
+        let workspaces = root
+            .entry("tables".to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("tables object")
+            .entry("workspaces".to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("workspaces object");
+        let workspace_key = workspaces
+            .iter()
+            .find(|(_, entry)| {
+                entry
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| normalize(path) == want)
+            })
+            .map(|(key, _)| key.clone())
+            .unwrap_or_else(|| uuid7(updated_ms, &format!("dsh-workspace|{cwd}")));
+        let workspace = workspaces
+            .entry(workspace_key.clone())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("workspace object");
+        if workspace.get("path").is_none() {
+            workspace.insert("path".to_string(), json!(cwd));
+            workspace.insert(
+                "title".to_string(),
+                json!(
+                    Path::new(cwd)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| cwd.to_string())
+                ),
+            );
+            workspace.insert("createdAt".to_string(), json!(now));
+        }
+        workspace.insert("updatedAt".to_string(), json!(now));
+        let sessions = workspace
+            .entry("sessionIds".to_string())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .expect("sessionIds array");
+        if !sessions.iter().any(|entry| {
+            entry.as_str() == Some(id)
+                || entry
+                    .as_str()
+                    .is_some_and(|entry| entry.strip_prefix("session-") == Some(id))
+        }) {
+            sessions.push(json!(id));
+        }
+        workspace_key
+    };
+    {
+        let root = store.as_object_mut().expect("JSON object");
+        let global = root
+            .entry("global".to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("global object");
+        global.insert("initialized".to_string(), json!(true));
+        let workspace_ids = global
+            .entry("workspaceIds".to_string())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .expect("workspaceIds array");
+        if !workspace_ids
+            .iter()
+            .any(|entry| entry.as_str() == Some(workspace_key.as_str()))
+        {
+            workspace_ids.push(json!(workspace_key));
+        }
+    }
+    fs::create_dir_all(&storages)?;
+    let backup = workspace_path.with_extension("json.bak-harness-bridge");
+    if !backup.exists() {
+        let _ = fs::copy(&workspace_path, &backup);
+    }
+    fs::write(&workspace_path, serde_json::to_string_pretty(&store)?)?;
+    debug_assert!(!workspace_key.is_empty());
+    Ok(())
+}
+
 fn publish(path: &Path, data: &[u8]) -> Result<()> {
     let dir = path.parent().context("DSH log has no parent directory")?;
     fs::create_dir_all(dir)?;
@@ -503,13 +682,13 @@ pub(super) fn write(dsh_home: &Path, session: &Session, opts: &WriteOpts) -> Res
         log.checkpoint();
         append_history(&mut log, session, resume);
     }
-    if let Some(title) = opts
+    let title = opts
         .name
         .as_deref()
         .or(session.title.as_deref())
         .map(str::trim)
-        .filter(|title| !title.is_empty())
-    {
+        .filter(|title| !title.is_empty());
+    if let Some(title) = title {
         log.add(
             "session/title",
             json!({"title":title,"messageSeqs":[],"source":{"kind":"user"}}),
@@ -518,6 +697,9 @@ pub(super) fn write(dsh_home: &Path, session: &Session, opts: &WriteOpts) -> Res
     if !opts.dry_run {
         let data = encode(&header, &log.rows, encoding)?;
         publish(&path, &data)?;
+        if let Some(cwd) = cwd {
+            register(dsh_home, &id, cwd, title, session.updated_ms.max(0))?;
+        }
     }
     let event_count = log.rows.len();
     Ok(WriteOutcome {

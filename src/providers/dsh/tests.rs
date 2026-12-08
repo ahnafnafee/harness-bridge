@@ -259,6 +259,113 @@ fn normalized_migration_respects_store_encoding_and_refuses_mixed_libraries() {
 }
 
 #[test]
+fn imports_register_with_the_desktop_workspace_sidebar() {
+    let home = tempfile::tempdir().unwrap();
+    let provider = DshProvider::new(home.path().to_path_buf());
+    let session = migration_fixture();
+    let outcome = provider.write(&session, &WriteOpts::default()).unwrap();
+    let id = outcome.native_id.as_str();
+
+    let workspace_path = home.path().join("storages/workspace.json");
+    let store: Value =
+        serde_json::from_str(&std::fs::read_to_string(&workspace_path).unwrap()).unwrap();
+    let workspaces = store["tables"]["workspaces"].as_object().unwrap();
+    assert_eq!(workspaces.len(), 1, "one workspace per destination folder");
+    let (key, workspace) = workspaces.iter().next().unwrap();
+    assert_eq!(workspace["path"].as_str(), Some("C:\\work\\sample_\u{03b2}"));
+    assert_eq!(workspace["title"].as_str(), Some("sample_\u{03b2}"));
+    assert_eq!(workspace["sessionIds"].as_array().unwrap(), &vec![json!(id)]);
+    assert!(store["global"]["workspaceIds"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(key)));
+    assert!(workspace["createdAt"].is_string());
+
+    let cache = home
+        .path()
+        .join(format!("storages/session_projcache/sessions/{id}.json"));
+    let entry: Value = serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+    assert_eq!(
+        entry["record"]["rows"]["title"]["val"].as_str(),
+        Some("Example migration")
+    );
+    assert_eq!(
+        entry["record"]["rows"]["workingDirectory"]["val"].as_str(),
+        Some("C:\\work\\sample_\u{03b2}")
+    );
+    assert_eq!(
+        entry["record"]["rows"]["sessionListMetadata"]["val"]["lastPromptAt"]
+            .as_i64(),
+        Some(2000)
+    );
+
+    // a re-run registers the same session once and keeps the written title
+    let rerun = provider.write(&session, &WriteOpts::default()).unwrap();
+    assert_eq!(rerun.native_id, outcome.native_id);
+    let store: Value =
+        serde_json::from_str(&std::fs::read_to_string(&workspace_path).unwrap()).unwrap();
+    assert_eq!(
+        store["tables"]["workspaces"][key.as_str()]["sessionIds"]
+            .as_array()
+            .unwrap(),
+        &vec![json!(id)]
+    );
+    let entry: Value = serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+    assert_eq!(
+        entry["record"]["rows"]["title"]["val"].as_str(),
+        Some("Example migration")
+    );
+}
+
+#[test]
+fn registration_reuses_an_existing_workspace_case_insensitively() {
+    let home = tempfile::tempdir().unwrap();
+    let storages = home.path().join("storages");
+    std::fs::create_dir_all(&storages).unwrap();
+    let workspace_path = storages.join("workspace.json");
+    std::fs::write(
+        &workspace_path,
+        json!({
+            "unit": {"name": "workspace", "version": 2},
+            "global": {"initialized": true, "workspaceIds": ["w1"], "archivedSessionIds": [], "pinnedSessionIds": []},
+            "tables": {"workspaces": {"w1": {"path": "c:\\WORK\\SAMPLE_\u{03b2}", "title": "Kept title",
+                "sessionIds": ["session-other"], "createdAt": "seed", "updatedAt": "seed"}}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let provider = DshProvider::new(home.path().to_path_buf());
+    let outcome = provider
+        .write(&migration_fixture(), &WriteOpts::default())
+        .unwrap();
+
+    let store: Value = serde_json::from_str(&std::fs::read_to_string(&workspace_path).unwrap()).unwrap();
+    let workspaces = store["tables"]["workspaces"].as_object().unwrap();
+    assert_eq!(workspaces.len(), 1, "the existing workspace is reused");
+    let workspace = &workspaces["w1"];
+    assert_eq!(workspace["title"].as_str(), Some("Kept title"));
+    assert_eq!(workspace["path"].as_str(), Some("c:\\WORK\\SAMPLE_\u{03b2}"));
+    assert_eq!(
+        workspace["sessionIds"].as_array().unwrap(),
+        &vec![json!("session-other"), json!(outcome.native_id)]
+    );
+    assert_eq!(
+        store["global"]["workspaceIds"].as_array().unwrap(),
+        &vec![json!("w1")]
+    );
+    // the seeded registry is backed up once before the first edit
+    let backup: Value = serde_json::from_str(
+        &std::fs::read_to_string(storages.join("workspace.json.bak-harness-bridge")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        backup["tables"]["workspaces"]["w1"]["sessionIds"].as_array().unwrap(),
+        &vec![json!("session-other")]
+    );
+}
+
+#[test]
 fn normalized_migration_does_not_overwrite_changed_destination_history() {
     let home = tempfile::tempdir().unwrap();
     let provider = DshProvider::new(home.path().to_path_buf());

@@ -93,10 +93,18 @@ The port is idempotent: same source + preset -> same new session id.
 - **dsh discovery**: 0.3.3 accepts UUID and `session-UUID` folders, normalizes parent IDs across both forms, and reads compressed legacy `session.jsonl.zstd` transcripts. Saved family lookup reads native headers and caches parent links for the conversion.
 - **dsh writes** use the session library's existing encoding and use checksummed Zstandard in a new
   library. DSH rejects a library that mixes encodings. Cross-harness imports preserve historical messages
-  and tool activity and refuse to overwrite changed destination history. Reopen DSH Desktop to rescan.
+  and tool activity and refuse to overwrite changed destination history. Writes also register the session
+  in `storages/workspace.json` (the destination project's workspace, created if missing) and give it a
+  `session_projcache` entry with its title, so the desktop sidebar lists it under that project; the app
+  keeps its own backup `workspace.json.bak-harness-bridge`. Reopen DSH Desktop to rescan. Sessions
+  imported before this registration existed stay unlisted until you migrate them again.
 - **Claude Code writes** drop harness-context messages (no developer channel): user prompts, assistant replies,
   reasoning, tool calls/results and compaction summaries are kept. A session without a destination folder is
   refused with a message that asks for `--cwd`, because an empty folder puts the transcript where no reader lists it.
+- **Codex reads**: current Desktop rollouts also carry `additional_tools` tool catalogs (retained as
+  `tool-registry` notes), delegation receipts without a `call_id` (skipped, like the transcript reader
+  skips them), and compressed `.jsonl.zst` rollouts (discovered, and usable as the desktop template
+  for writes). Such a session may need `--rebuild-resume-context` and `--prune-resume-context` together.
 - **Codex compaction summaries**: a summary that a source kept as text (DSH, ZCode, Antigravity) becomes a
   `[compacted context]` user message in the rollout and the first item of the native checkpoint. The Codex window
   shows its compaction marker there. The app-server resumes a child thread by itself only when the rollout holds a
@@ -148,8 +156,8 @@ The port is idempotent: same source + preset -> same new session id.
 ```bash
 # 1. convert into throwaway homes
 harness-bridge migrate <q> --from dsh --to codex --codex-home "C:\\temp\\hb-test" --dry-run
-# 2. for a real isolated write, create the dir, copy one existing desktop rollout as template + the ledger,
-#    then drop --dry-run and point --codex-home at it
+# 2. for a real isolated write, create the dir, copy one existing desktop rollout as template + the ledger
+#    (plain .jsonl or .jsonl.zst both count), then drop --dry-run and point --codex-home at it
 # 3. verify with the real app-server (no model calls, safe):
 #    CODEX_HOME=<test home> codex app-server   (JSON-RPC: initialize -> thread/resume {threadId} -> thread/turns/list)
 ```
@@ -174,8 +182,9 @@ agy --gemini_dir "C:\\temp\\hb-agy" conversations list
 agy --gemini_dir "C:\\temp\\hb-agy" --conversation <id> --print "What did we decide earlier?"
 ```
 
-The desktop app reads only its own data dir (`~/.gemini/antigravity`). No throwaway home is known for it, so
-validate `agy-ide` with unit tests and `--dry-run`.
+The desktop app reads only its own data dir (`~/.gemini/antigravity`). A throwaway `--agy-ide-dir`
+works for real isolated writes too (verified end to end), so prefer it over the real store when
+validating an `agy-ide` conversion.
 
 ## Never do this
 

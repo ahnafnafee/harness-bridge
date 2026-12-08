@@ -25,7 +25,7 @@ def verify(bridge, qoder=None, expected_assets=None):
         project = root / "project"
         project.mkdir()
         homes = {"dsh": root / "dsh", "codex": root / "codex", "claude": root / "claude",
-                 "zcode_db": root / "zcode/db.sqlite", "agy": root / "agy",
+                 "zcode_db": root / "zcode/db.sqlite", "agy": root / "agy", "agy_ide": root / "agy-ide",
                  "qoder": root / "qoder", "qoder_ide_db": root / "ide/main.sqlite"}
         source = homes["claude"] / "projects/demo/11111111-2222-4333-8444-555555555555.jsonl"
         source.parent.mkdir(parents=True)
@@ -42,8 +42,8 @@ def verify(bridge, qoder=None, expected_assets=None):
         save_source()
         command = [str(bridge), "ui", "--port", "0"]
         flags = {"dsh": "--dsh-home", "codex": "--codex-home", "claude": "--claude-home",
-                 "zcode_db": "--zcode-db", "agy": "--agy-dir", "qoder": "--qoder-home",
-                 "qoder_ide_db": "--qoder-ide-db"}
+                 "zcode_db": "--zcode-db", "agy": "--agy-dir", "agy_ide": "--agy-ide-dir",
+                 "qoder": "--qoder-home", "qoder_ide_db": "--qoder-ide-db"}
         for name, path in homes.items():
             command.extend([flags[name], str(path)])
         creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0

@@ -83,3 +83,27 @@ fn portable_import_uses_the_same_preview_pipeline() {
     assert!(!Path::new(&plan.preview.location).exists());
     assert!(plan.execute().is_ok());
 }
+
+#[test]
+fn claude_to_antigravity_writes_into_empty_stores() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut homes, reference) = fixture(root.path());
+    // no existing Antigravity conversation to copy from
+    homes.agy = Some(root.path().join("agy"));
+    homes.agy_ide = Some(root.path().join("agy-ide"));
+    for target in ["agy", "agy-ide"] {
+        let plan = TransferPlan::prepare(TransferRequest::new(&reference, target), &homes).unwrap();
+        assert_eq!(plan.preview.extra["dry_run"], true);
+        assert!(!root.path().join(target).exists());
+        let archive = PathBuf::from(plan.preview.extra["archive"].as_str().unwrap());
+        let outcome = plan.execute().unwrap();
+        let written = std::fs::read(&outcome.location).unwrap();
+        assert!(written
+            .windows("captured prompt".len())
+            .any(|part| part == b"captured prompt"));
+        let archive = std::fs::read_to_string(archive).unwrap();
+        assert!(archive.contains("captured prompt"));
+        let listed = discover_provider(target, &homes).unwrap();
+        assert!(listed.iter().any(|found| found.id == outcome.native_id));
+    }
+}

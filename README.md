@@ -109,13 +109,14 @@ See the [interface guide](docs/interfaces.md) for keyboard controls, source loca
 | Qoder CLI | `qoder` | Read and write |
 | DeepSeek Harness | `dsh` | Read and write |
 | ZCode | `zcode` | Read and write |
-| Antigravity | `agy` | Read; write text turns |
+| Antigravity CLI | `agy` | Read and write |
+| Antigravity IDE and desktop app | `agy-ide` | Read and write |
 | Qoder IDE | `qoder-ide` | Read only |
 | ChatGPT export | `chatgpt` | Read only |
 | claude.ai export | `claude-web` | Read only |
 | Gemini export | `gemini-web` | Read only |
 
-Codex writes require an existing top-level Desktop session as a template. ZCode needs its initialized database, and Antigravity needs a template conversation. Antigravity tool activity remains in the migration archive rather than its native text turns. Qoder CLI imports do not register sessions in the Qoder IDE sidebar. See [provider details](docs/interfaces.md#qoder) and the [migration guide](docs/migration-guide.md).
+Codex writes require an existing top-level Desktop session as a template. ZCode needs its initialized database. Antigravity writes need no template: user turns, assistant replies, tool calls and tool results become native steps. Imported tool calls carry no model thought signature, and reasoning stays in the migration archive. Antigravity reads keep the thought text of the model as reasoning and join each tool result to its call. A session without a folder needs `--cwd` for the Claude Code and Qoder targets. Qoder CLI imports do not register sessions in the Qoder IDE sidebar. See [provider details](docs/interfaces.md#qoder) and the [migration guide](docs/migration-guide.md).
 
 ## Migrate a coding session
 

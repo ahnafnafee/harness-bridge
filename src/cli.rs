@@ -36,6 +36,9 @@ struct Cli {
     /// agy data dir (default ~/.gemini/antigravity-cli).
     #[arg(long, global = true)]
     agy_dir: Option<String>,
+    /// Antigravity IDE data dir (default ~/.gemini/antigravity).
+    #[arg(long, global = true)]
+    agy_ide_dir: Option<String>,
     /// Qoder home (default QODER_CONFIG_DIR or ~/.qoder).
     #[arg(long, global = true)]
     qoder_home: Option<String>,
@@ -202,6 +205,7 @@ pub fn run() -> anyhow::Result<()> {
         claude: cli.claude_home.as_ref().map(PathBuf::from),
         zcode_db: cli.zcode_db.as_ref().map(PathBuf::from),
         agy: cli.agy_dir.as_ref().map(PathBuf::from),
+        agy_ide: cli.agy_ide_dir.as_ref().map(PathBuf::from),
         export: cli.export.as_ref().map(PathBuf::from),
         qoder: cli.qoder_home.as_ref().map(PathBuf::from),
         qoder_ide_db: cli.qoder_ide_db.as_ref().map(PathBuf::from),

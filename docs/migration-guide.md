@@ -47,7 +47,7 @@ Web chats can also be written to a portable file and imported on another machine
 
 | Option | Purpose |
 | :-- | :-- |
-| `--from`, `--to` | Source and destination: `dsh`, `codex`, `claude`, `zcode`, `agy`, or `qoder`; `qoder-ide`, `chatgpt`, `claude-web` and `gemini-web` as sources only. |
+| `--from`, `--to` | Source and destination: `dsh`, `codex`, `claude`, `zcode`, `agy`, `agy-ide`, or `qoder`; `qoder-ide`, `chatgpt`, `claude-web` and `gemini-web` as sources only. |
 | `--json` | Structured output for commands, including listings and provider diagnostics. |
 | `list --query`, `--limit` | Filter title, id, provider or folder and limit the newest-first results. |
 | `--export` | Web chat export for the web sources: the zip, its extracted folder, or the conversations file. `list --export` detects the app. |
@@ -60,7 +60,7 @@ Web chats can also be written to a portable file and imported on another machine
 | `--include-subagents` | Import saved children recursively, preflight the entire family, and remap parent links. |
 | `--preset` | Copy a DSH session to an installed directory preset; valid only with `--from dsh --to dsh`. |
 | `--dsh-home`, `--codex-home`, `--claude-home` | Override a provider's home directory, including for isolated validation. |
-| `--zcode-db`, `--agy-dir` | Override ZCode's database or agy's data directory. |
+| `--zcode-db`, `--agy-dir`, `--agy-ide-dir` | Override ZCode's database, the Antigravity CLI data directory, or the Antigravity IDE data directory. |
 | `--qoder-home`, `--qoder-ide-db` | Override Qoder's home and read-only IDE/desktop database. |
 
 Run `harness-bridge --help` or `harness-bridge migrate --help` for the full command reference.
@@ -77,6 +77,7 @@ Paths are relative to the user's home directory.
 | Claude Code | `~/.claude/projects/<project>/<id>.jsonl` |
 | ZCode | `~/.zcode/cli/db/db.sqlite`; Desktop task registration in `~/.zcode/v2/tasks-index.sqlite` when present. |
 | agy | `~/.gemini/antigravity-cli` |
+| Antigravity IDE and desktop app (`agy-ide`) | `~/.gemini/antigravity` |
 | Qoder CLI | `QODER_CONFIG_DIR` or `~/.qoder/projects/<project>/<id>.jsonl` |
 | Qoder IDE | `~/.qoder/projects/<project>/transcript/<id>.jsonl`; desktop database override with `--qoder-ide-db`. |
 
@@ -92,7 +93,7 @@ flowchart LR
     Writer --> Target["Target session store"]
 ```
 
-Every provider implements discovery, reading, writing, and child discovery. The shared [session model](../src/ir.rs) carries the archive and, when available, a separate set of events representing the source's current model context. The destination writer translates those records into native messages and tool items, then performs any registration its app needs. Claude and DSH writes add native context checkpoints; ZCode keeps archival messages visible in the transcript but hidden from the provider. agy writes retained text turns and stores the normalized archive separately in `brain/<id>/migration-archive.json`.
+Every provider implements discovery, reading, writing, and child discovery. The shared [session model](../src/ir.rs) carries the archive and, when available, a separate set of events representing the source's current model context. The destination writer translates those records into native messages and tool items, then performs any registration its app needs. Claude and DSH writes add native context checkpoints; ZCode keeps archival messages visible in the transcript but hidden from the provider. agy and Antigravity IDE writes keep the retained turns as native user, planner and tool steps, and store the normalized archive separately in `brain/<id>/migration-archive.json`.
 
 Codex writes also update `session_index.jsonl`, the `threads` table in `state_5.sqlite` when present, and `dsh-imports.json`. This lets the Desktop app find imported chats without relying on its initial rollout backfill.
 
@@ -108,6 +109,8 @@ The DSH reader replays `surfaceOp` replacements in their actual context order an
 
 Imported reasoning remains visible in the Codex transcript, while the resume checkpoint represents it as labeled assistant text. The normalized model cannot transfer the originating service's signed or encrypted hidden state. This applies to every source provider, including uncompacted sessions and normalized Codex reads. Replaying synthesized native reasoning can otherwise cause `unsupported_persisted_item_context` on a later response continuation.
 
+A compaction summary that the source kept as text (DSH, ZCode and Antigravity keep it in that form) becomes a user message that starts with `[compacted context]`. The visible transcript shows the compaction marker at that position and does not show the summary as a prompt. The native checkpoint starts with the summary, so the model reads it when the thread resumes. Codex does not show the summary text in its window.
+
 Compacted DSH transcripts without authoritative surface operations and Codex checkpoints without plaintext replacement history fail with an explanation instead of replaying the archive. Uncompacted sources use their full context and the same size preflight.
 
 When retained context exceeds the budget, compact the source or explicitly allow output pruning:
@@ -120,7 +123,58 @@ Pruning retains a notice and the beginning/end of shortened tool outputs; it is 
 
 After importing or updating a chat, reopen or refresh Codex Desktop so it reloads the rollout and registry. For a chat already loaded in memory, restart the app before resuming.
 
-`python scripts/verify_codex_resume.py <rollout> --codex <executable>` tests an isolated copy with the real app-server and a local Responses stub. It checks request size and unsigned reasoning across a harmless plan-tool continuation. Custom HTTP providers may send full history instead of `previous_response_id`; the probe reports which mode it observed. This local replay contract makes no remote model calls and does not establish acceptance by the remote service.
+`python scripts/verify_codex_resume.py <rollout> --codex <executable>` tests an isolated copy with the real app-server and a local Responses stub. It checks request size and unsigned reasoning across a harmless plan-tool continuation. Custom HTTP providers may send full history instead of `previous_response_id`; the probe reports which mode it observed. `--resume-first <parent rollout>` loads a parent thread before the probed child. On Windows, pass the real `codex.exe` and not a `.cmd` wrapper, because the wrapper leaves the app-server running when the probe stops it. This local replay contract makes no remote model calls and does not establish acceptance by the remote service.
+
+## Resuming in Antigravity
+
+Antigravity keeps two separate stores on a computer: the CLI (`agy`, `~/.gemini/antigravity-cli`) and the desktop app that the IDE uses (`agy-ide`, `~/.gemini/antigravity`). Migrate to the store where the conversation will be resumed. A migration into both stores creates two independent copies, and turns added in one do not appear in the other.
+
+```sh
+harness-bridge migrate "<id-prefix>" --from claude --to agy --dry-run
+harness-bridge migrate "<id-prefix>" --from claude --to agy-ide --dry-run
+```
+
+A written conversation holds:
+
+- one user step and one planner step for each turn, with the original timestamps. The desktop app therefore lists the conversation at its historical position. `agy conversations list` shows the time of the write.
+- Each imported tool call as a native external-tool step (`call_mcp_tool`). The server name is the source provider, for example `claude`, and the tool name is the source tool. The recorded result follows as the step result. The call has no model thought signature, so the Antigravity model reads it as history and continues with its own tools.
+- A compaction summary from the source as a user step that starts with `[compacted context]`.
+- The complete normalized session, including reasoning, in `brain/<id>/migration-archive.json`. Reasoning is not written as native steps.
+
+Resume in the CLI with `agy --conversation <id>`. The desktop app lists a written conversation in its sidebar after it reloads its list, so restart the app after importing. `agy-ide` assigns the project whose workspace folder in `~/.gemini/config/projects` equals the session directory. A session whose directory has no project is listed as "Outside of Project". The Antigravity IDE extension connects to the desktop app with the same data directory, according to the arguments with which it starts its backend. The IDE itself was not part of the verification.
+
+The verification used `agy` 1.5.26 and the Antigravity desktop app 2.39.0. A migrated conversation was listed, opened with its imported turns, and the model answered a question from the migrated history.
+
+When Antigravity is asked for a conversation that was imported by harness-bridge 0.5.2 or earlier, that conversation holds text turns only. To add its tool steps, migrate it again from the source. A repeated migration replaces the imported steps. It stops before writing when Antigravity added turns after the first import, so that those turns are not discarded. To migrate again in that case, continue the conversation in Antigravity or move its files out of the store first.
+
+## Leaving Antigravity
+
+`--from agy` reads the CLI store and `--from agy-ide` reads the desktop store. A conversation belongs to the store where it was created, so list both stores to find it:
+
+```sh
+harness-bridge list --provider agy
+harness-bridge list --provider agy-ide
+harness-bridge migrate "<id-prefix>" --from agy-ide --to claude --dry-run
+```
+
+The reader reads the transcript of a conversation together with its SQLite file:
+
+- The thought text of the model (`thinking` in the transcript) becomes reasoning. A response can hold thought text and no message text.
+- Each tool result is joined to the call that the conversation database names for that step. The result then stays with its call after a cancelled turn.
+- A checkpoint contributes the complete summary from the database, because the transcript keeps only the first 4,000 characters. A checkpoint without a summary adds no event.
+- The retained context starts at the last checkpoint that has a summary. A tool call stays in front of its result when the checkpoint falls between the two.
+- The workspace in the index is a URI. It becomes a native folder, for example `file:///e%3A/Projects/App` becomes `E:\Projects\App`.
+- Child conversations come from the `parent_conversation_id` column of the index.
+
+The desktop app copies the index of the CLI into its own database. harness-bridge lists a row of `agy-ide` only when the files of that conversation exist in the desktop store.
+
+Limits:
+
+- A conversation without a workspace has no folder. The Claude Code and Qoder targets then stop and ask for `--cwd`. Pass `--cwd` for the other targets too, so that the new session belongs to a project.
+- The Qoder target refuses a conversation that has a tool call without a result, which a cancelled turn leaves behind. The other targets keep the call, and DSH shows it as text.
+- Whether an app nests the imported children below their parent depends on that app.
+
+The verification read the stores of `agy` 1.5.26 and of desktop app 2.39.0. It converted five conversations with 14 children into each target in temporary stores. Each message, tool call, tool result, thought text and summary of a source was present in each destination that accepted the conversation. The real Codex app-server resumed the converted threads. A resume in the Claude Code, DSH, ZCode and Qoder apps was not tested.
 
 ## Child sessions
 
@@ -130,14 +184,14 @@ The full child-id map is kept in the parent's preserved transcript, alongside na
 
 | Destination | Parent link |
 | :-- | :-- |
-| Codex | Native parent metadata and historical `thread_spawn_edges` when available. |
+| Codex | Native parent metadata and historical `thread_spawn_edges` when available. The app-server resumes a child thread by itself only when the rollout holds a native checkpoint. Without one it answers that the parent must be resumed first, and it gives the same answer for a child rollout that Codex wrote. |
 | Claude Code | Native `subagents/agent-<id>.jsonl` under the translated parent path. |
 | DSH | Native `parentSession` header. |
 | ZCode | Native `parent_id` when available; migration entry fallback on older schemas. |
-| agy | Portable parent link in the migration archive; native subtrajectory translation is not implemented. |
+| agy, agy-ide | `parent_conversation_id` and `conversation_parents` in the native index, plus the portable link in the migration archive. The child is a separate conversation. Whether an app nests it below its parent was not verified. |
 | Qoder CLI | Native subagent JSONL beneath the translated parent path; normalized links remain in the archive sidecar. |
 
-These are historical sessions. Importing them does not start agents or translate destination tool commands. Child discovery uses persisted native links for Codex, Claude, DSH and ZCode; for agy it can recover only links recorded by previous bridge imports. Whether children appear in an app's UI depends on that app.
+These are historical sessions. Importing them does not start agents or translate destination tool commands. Child discovery uses the native links that each store keeps. Whether children appear in an app's UI depends on that app.
 
 ## Common questions
 

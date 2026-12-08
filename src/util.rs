@@ -119,6 +119,9 @@ pub fn default_zcode_db() -> std::path::PathBuf {
 pub fn default_agy_dir() -> std::path::PathBuf {
     home().join(".gemini").join("antigravity-cli")
 }
+pub fn default_agy_ide_dir() -> std::path::PathBuf {
+    home().join(".gemini").join("antigravity")
+}
 
 pub fn default_qoder_home() -> std::path::PathBuf {
     std::env::var_os("QODER_CONFIG_DIR")

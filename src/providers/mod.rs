@@ -84,6 +84,8 @@ pub struct Homes {
     pub claude: Option<std::path::PathBuf>,
     pub zcode_db: Option<std::path::PathBuf>,
     pub agy: Option<std::path::PathBuf>,
+    /// Antigravity IDE data dir (default ~/.gemini/antigravity).
+    pub agy_ide: Option<std::path::PathBuf>,
     pub qoder: Option<std::path::PathBuf>,
     pub qoder_ide_db: Option<std::path::PathBuf>,
     /// A web chat export (zip, folder or file) for the read-only web providers.
@@ -116,11 +118,17 @@ pub fn provider_named(name: &str, homes: &Homes) -> anyhow::Result<Box<dyn Provi
                 .clone()
                 .unwrap_or_else(crate::util::default_zcode_db),
         ))),
-        "agy" => Ok(Box::new(agy::AgyProvider::new(
+        "agy" | "antigravity" => Ok(Box::new(agy::AgyProvider::new(
             homes
                 .agy
                 .clone()
                 .unwrap_or_else(crate::util::default_agy_dir),
+        ))),
+        "agy-ide" | "antigravity-ide" => Ok(Box::new(agy::AgyProvider::ide(
+            homes
+                .agy_ide
+                .clone()
+                .unwrap_or_else(crate::util::default_agy_ide_dir),
         ))),
         "qoder" | "qoder-cli" => Ok(Box::new(qoder::QoderProvider::cli(
             homes.qoder.clone().unwrap_or_else(crate::util::default_qoder_home),
@@ -132,7 +140,7 @@ pub fn provider_named(name: &str, homes: &Homes) -> anyhow::Result<Box<dyn Provi
         other => match web::Format::from_name(other) {
             Some(format) => Ok(Box::new(web::WebProvider::new(format, homes.export.clone()))),
             None => anyhow::bail!(
-                "unknown provider {other:?} (expected: dsh | codex | claude | zcode | agy | qoder | qoder-ide | chatgpt | claude-web | gemini-web)"
+                "unknown provider {other:?} (expected: dsh | codex | claude | zcode | agy | agy-ide | qoder | qoder-ide | chatgpt | claude-web | gemini-web)"
             ),
         },
     }
@@ -152,7 +160,8 @@ pub const CATALOG: &[ProviderInfo] = &[
     ProviderInfo { name: "codex", label: "Codex", writable: true, export_required: false, note: "Native sessions with Desktop registration. Initialize a Desktop session first; refresh the window after import." },
     ProviderInfo { name: "claude", label: "Claude Code", writable: true, export_required: false, note: "Native sessions. Developer-channel context cannot be represented." },
     ProviderInfo { name: "zcode", label: "ZCode", writable: true, export_required: false, note: "Writes to the selected SQLite database; initialize ZCode first." },
-    ProviderInfo { name: "agy", label: "Antigravity", writable: true, export_required: false, note: "Text turns only; tool steps remain in the migration archive. Requires a local template conversation." },
+    ProviderInfo { name: "agy", label: "Antigravity CLI", writable: true, export_required: false, note: "Native conversations with tool calls for the agy CLI. Resume with: agy --conversation <id>." },
+    ProviderInfo { name: "agy-ide", label: "Antigravity IDE", writable: true, export_required: false, note: "Native conversations that the Antigravity IDE lists with their project. Open the IDE conversation list to resume." },
     ProviderInfo { name: "qoder", label: "Qoder CLI", writable: true, export_required: false, note: "Project transcripts; resume with qoder --resume <id> from the destination folder." },
     ProviderInfo { name: "qoder-ide", label: "Qoder IDE", writable: false, export_required: false, note: "Read-only IDE transcripts and local desktop history. Import into Qoder CLI or another harness." },
     ProviderInfo { name: "chatgpt", label: "ChatGPT export", writable: false, export_required: true, note: "Select a data export with --export; a destination folder is required." },
@@ -161,7 +170,12 @@ pub const CATALOG: &[ProviderInfo] = &[
 ];
 
 pub fn info(name: &str) -> anyhow::Result<&'static ProviderInfo> {
-    let name = if name == "qoder-cli" { "qoder" } else { name };
+    let name = match name {
+        "qoder-cli" => "qoder",
+        "antigravity" => "agy",
+        "antigravity-ide" => "agy-ide",
+        other => other,
+    };
     CATALOG
         .iter()
         .find(|p| p.name == name)

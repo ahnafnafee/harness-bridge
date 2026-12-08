@@ -6,7 +6,7 @@ Instructions for AI coding agents (Claude Code, Codex, ZCode, dsh subagents, …
 ## What this tool is
 
 `harness-bridge` converts coding-agent session transcripts between harnesses:
-`dsh` (DeepSeek Harness) ↔ `codex` (Codex Desktop/CLI) ↔ `claude` (Claude Code) ↔ `zcode` ↔ `agy` (text-turn writes) ↔ `qoder` (Qoder CLI). Qoder IDE (`qoder-ide`) is a read-only source.
+`dsh` (DeepSeek Harness) ↔ `codex` (Codex Desktop/CLI) ↔ `claude` (Claude Code) ↔ `zcode` ↔ `agy` (Antigravity CLI) ↔ `agy-ide` (Antigravity IDE and desktop app) ↔ `qoder` (Qoder CLI). Qoder IDE (`qoder-ide`) is a read-only source.
 It reads the source, converts through a normalized model, and writes a native session the target
 harness can list and resume. Nothing in the source is modified. It also reads the data exports of
 ChatGPT, claude.ai and Gemini as read-only sources (`chatgpt`, `claude-web`, `gemini-web`).
@@ -43,7 +43,7 @@ Conversion flags: `--cwd` (target base directory), `--name` (display title), `--
 `--prune-resume-context` (explicit output shortening with the archive preserved),
 `--rebuild-resume-context` (import/migrate: explicit recovery of unavailable context),
 `--include-subagents` (saved children with translated parent links), plus home overrides
-`--dsh-home`, `--codex-home`, `--claude-home`, `--zcode-db`, `--agy-dir`, `--qoder-home`, `--qoder-ide-db` (use these for testing against
+`--dsh-home`, `--codex-home`, `--claude-home`, `--zcode-db`, `--agy-dir`, `--agy-ide-dir`, `--qoder-home`, `--qoder-ide-db` (use these for testing against
 throwaway homes; see Testing below).
 
 Portable exports preserve the normalized archive and retained context in a versioned JSON file. Export reads
@@ -63,6 +63,8 @@ caveat as local migrations; preserve any later destination turns before repeatin
 3. **Ask about `--cwd` when it matters.** The default target cwd is the *source* session's original working
    directory. If the user wants the new thread "based" elsewhere (common for Codex), pass `--cwd`. Explain that
    `--cwd` changes only the new session's base directory — history content and file paths are never rewritten.
+   An Antigravity conversation without a workspace has no folder. The Claude Code and Qoder targets then
+   require `--cwd`, so ask for that folder.
 4. **Re-runs update in place.** A ledger (`~/.codex/dsh-imports.json`) maps source session → target thread, and writes
    are deterministic (same source → same target id). Re-running can overwrite turns added in the destination;
    preserve that destination copy before reimporting.
@@ -83,7 +85,7 @@ The port is idempotent: same source + preset -> same new session id.
 
 ## Provider caveats (tell the user when relevant)
 
-- **Qoder**: `qoder` / `qoder-cli` reads and writes native CLI project transcripts under `QODER_CONFIG_DIR` or `~/.qoder`; `qoder-ide` reads IDE hook transcripts and desktop history without writing the IDE database. A matching native transcript supplies desktop resume context when present. Otherwise explicit recovery is required. Unsupported replacement/compression state also requires recovery; malformed content and incomplete checkpoints fail. CLI writes preserve a normalized archive sidecar and do not register in the IDE. Qoder 1.1.85 discovery was verified; authenticated continuation was not. Use `--qoder-home` and `--qoder-ide-db` for isolated tests.
+- **Qoder**: `qoder` / `qoder-cli` reads and writes native CLI project transcripts under `QODER_CONFIG_DIR` or `~/.qoder`; `qoder-ide` reads IDE hook transcripts and desktop history without writing the IDE database. A matching native transcript supplies desktop resume context when present. Otherwise explicit recovery is required. Unsupported replacement/compression state also requires recovery; malformed content and incomplete checkpoints fail. CLI writes preserve a normalized archive sidecar and do not register in the IDE. The writer refuses a source that has a tool call without a result, which a cancelled turn leaves behind. Qoder 1.1.85 discovery was verified; authenticated continuation was not. Use `--qoder-home` and `--qoder-ide-db` for isolated tests.
 
 - **Codex Desktop sidebar**: the desktop app's thread registry (`state_5.sqlite` `threads` table) is filled by a
   one-time backfill; files added later are invisible to the app. harness-bridge registers the thread automatically.
@@ -93,16 +95,33 @@ The port is idempotent: same source + preset -> same new session id.
   library. DSH rejects a library that mixes encodings. Cross-harness imports preserve historical messages
   and tool activity and refuse to overwrite changed destination history. Reopen DSH Desktop to rescan.
 - **Claude Code writes** drop harness-context messages (no developer channel): user prompts, assistant replies,
-  reasoning, tool calls/results and compaction summaries are kept.
+  reasoning, tool calls/results and compaction summaries are kept. A session without a destination folder is
+  refused with a message that asks for `--cwd`, because an empty folder puts the transcript where no reader lists it.
+- **Codex compaction summaries**: a summary that a source kept as text (DSH, ZCode, Antigravity) becomes a
+  `[compacted context]` user message in the rollout and the first item of the native checkpoint. The Codex window
+  shows its compaction marker there. The app-server resumes a child thread by itself only when the rollout holds a
+  native checkpoint; otherwise it answers that the parent must be resumed first, as it does for its own children.
 - **ZCode writes** go into the live `db.sqlite` (WAL). For zero-risk operations, copy the db and pass
   `--zcode-db` to the copy. Desktop 3.17 also requires a task entry with a project link in
   `~/.zcode/v2/tasks-index.sqlite`; the writer registers top-level imports there when that index exists.
   Reuse the unique active project for the destination directory, or create one if none exists. Refresh
   the ZCode window after importing. The index path is derived only from the selected `cli/db/db.sqlite`,
   so an isolated database copy never falls back to the real desktop index.
-- **agy writes are text-turn native**: harness-bridge rebuilds the conversation db (steps table, summaries index,
-  brain transcripts) from a template conversation. Tool calls/results are not yet representable in agy's protobuf
-  steps and are omitted. Content that trips Google's safety filters may still be blocked when agy generates responses.
+- **agy and agy-ide writes need no template**: harness-bridge builds the conversation db (steps, metadata,
+  summaries index, brain transcripts) from the schemas that are embedded in `agy.exe`. User prompts, assistant text,
+  tool calls and tool results become native steps. An imported tool call is stored as a `call_mcp_tool` step with
+  the source provider as the server name, and it has no thought signature. Reasoning stays in the migration archive.
+  A repeated migration stops before writing when Antigravity added turns after the first import, so that those turns
+  are not discarded. Content that trips Google's safety filters may still be blocked when agy generates responses.
+- **agy and agy-ide reads** use the transcript of a conversation and its SQLite file. The thought text of the model
+  (`thinking`) becomes reasoning, and each tool result is joined to the call that the database names. A checkpoint
+  contributes its summary from the database, and a checkpoint without a summary adds no event. The workspace URI of
+  the index becomes a native folder. Children come from `parent_conversation_id` of the index. The desktop app copies
+  the CLI index, so `agy-ide` lists only rows whose conversation files exist in the desktop store.
+- **Antigravity has two separate stores**: `agy` writes `~/.gemini/antigravity-cli` and `agy-ide` writes
+  `~/.gemini/antigravity`, the store of the desktop app that the IDE uses. The desktop app lists only the conversations
+  of its own store. Ask which one the user wants to resume in, or migrate into both. Imported conversations keep
+  their original timestamps; the desktop app lists them at their historical position, so scroll or search for them.
 - **Resume preflight** applies across providers. Character budgets are not model token limits; smaller models
   may need a lower budget. Incomplete or unsupported checkpoints fail explicitly. Raw DSH preset copies retain
   their existing context semantics and do not use normalized context pruning.
@@ -112,8 +131,8 @@ The port is idempotent: same source + preset -> same new session id.
   A recovery notice describes missing hidden state. Budgets/pruning still apply; encrypted state cannot be recovered,
   and decisions present only there can be lost. Unknown/malformed active items still fail rather than being discarded.
 - **Codex agent mail**: 0.3.2 reads native `agent_message` model-input records in archives, retained checkpoints and later turns. These become labeled user input preserving author, recipient and plaintext. Encrypted payloads are marked unavailable and require the same explicit recovery, even without compaction. Similar assistant UI notifications are not duplicated.
-- **Saved child links** use native destination fields where supported; agy uses the migration archive and ZCode
-  uses a migration entry on schemas without `parent_id`. These imports do not start agents or translate tools.
+- **Saved child links** use native destination fields where supported; agy and agy-ide also write `parent_conversation_id`
+  and `conversation_parents`, and ZCode uses a migration entry on schemas without `parent_id`. These imports do not start agents or translate tools.
 - **Web exports** are read-only sources passed with `--export` (the zip, its folder, or the conversations file).
   Only the visible branch of a ChatGPT or claude.ai chat migrates; reasoning arrives as summaries. Gemini's Takeout
   must be My Activity > Gemini Apps exported as JSON (the top-level "Gemini" item holds only Gems); its records are
@@ -121,7 +140,8 @@ The port is idempotent: same source + preset -> same new session id.
   contains them, and portable files carry their references but not the files.
 - **Reasoning** is retained in the normalized archive. Active reasoning in Codex writes becomes labeled assistant
   text in a native resume checkpoint, including for uncompacted sources, because normalized text has no verifiable
-  hidden state. Claude writes also use plain assistant text for active foreign reasoning. agy's native steps remain text-only.
+  hidden state. Claude writes also use plain assistant text for active foreign reasoning. agy and agy-ide writes keep
+  reasoning in the migration archive only.
 
 ## Testing pattern (when something looks wrong)
 
@@ -135,10 +155,32 @@ harness-bridge migrate <q> --from dsh --to codex --codex-home "C:\\temp\\hb-test
 ```
 
 A successful probe resumes the thread and pages turns/items. If `thread/resume` fails, the rollout is
-malformed — do not hand it to the user's real home.
+malformed — do not hand it to the user's real home. `scripts/verify_codex_resume.py` runs the same steps with a
+local Responses stub. On Windows, pass the real `codex.exe` to it and not a `.cmd` wrapper, because the wrapper
+leaves the app-server running. Add `--resume-first <parent rollout>` when a child rollout needs its parent.
+
+For the reverse direction (Antigravity as the source), read the real stores, which stay read-only, and write into
+throwaway homes for every target. Export the written session from each throwaway home and compare it with an export
+of the source. A resume in the Claude Code, DSH, ZCode and Qoder apps was not part of the verification, so do not
+claim it.
+
+For the Antigravity CLI, write into a throwaway data dir and let the real `agy` read it through its hidden
+`--gemini_dir` option (the data dir is `<gemini_dir>/antigravity-cli`). Listing makes no model call; a resumed
+conversation does:
+
+```bash
+harness-bridge migrate <q> --from claude --to agy --agy-dir "C:\\temp\\hb-agy\\antigravity-cli" --dry-run
+agy --gemini_dir "C:\\temp\\hb-agy" conversations list
+agy --gemini_dir "C:\\temp\\hb-agy" --conversation <id> --print "What did we decide earlier?"
+```
+
+The desktop app reads only its own data dir (`~/.gemini/antigravity`). No throwaway home is known for it, so
+validate `agy-ide` with unit tests and `--dry-run`.
 
 ## Never do this
 
 - Never edit or delete anything under the source harness's store (`~/.dsh`, `~/.claude`, `~/.zcode`, `~/.gemini`).
 - Never write to the real codex home while validating a suspected-bad conversion — use a throwaway home.
+- Never write a test conversation into the real Antigravity stores (`~/.gemini/antigravity-cli`,
+  `~/.gemini/antigravity`) to validate a conversion — use `--agy-dir <throwaway dir>` and `--dry-run`.
 - Never fabricate a "migrated" result: run the command, report its actual output.

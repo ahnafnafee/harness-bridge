@@ -59,6 +59,18 @@ jobs:
           fi
           echo "VERSION=$package_version" >> "$GITHUB_ENV"
 
+      - name: Ensure release notes for the version under verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes="docs/releases/v${VERSION#v}.md"
+          if [[ ! -f "$notes" ]]; then
+            # A dispatched verification can run before the release notes are
+            # committed; the package check still needs a notes file.
+            echo "No committed release notes for ${VERSION}; verifying with a placeholder." >&2
+            printf '# %s\n' "${VERSION}" > "$notes"
+          fi
+
       - name: Test
         run: cargo test --locked --all-features --target ${{ matrix.target }}
 

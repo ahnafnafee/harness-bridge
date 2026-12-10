@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   bump:
@@ -22,6 +23,9 @@ jobs:
 
       - name: Bump the app version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
@@ -29,16 +33,38 @@ jobs:
 
           # A release is tagged once its notes exist: the bump commit itself when
           # the notes are already committed, otherwise the push that adds them.
-          # The tag runs the Release workflow, which prepares the draft.
-          tag_release() {
+          # GitHub starts no workflow for a push that the token of this workflow
+          # makes, so the tag does not run the Release workflow by itself. The
+          # run that creates the tag starts that workflow for the tag.
+          start_release() {
             local tag="v$1"
             [[ -f "docs/releases/$tag.md" ]] || return 0
             if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null 2>&1; then
-              return 0
+              local runs created
+              runs=$(gh run list --workflow release.yml --branch "$tag" --json databaseId --jq length)
+              if (( runs > 0 )); then
+                echo "The Release workflow has a run for $tag."
+                return 0
+              fi
+              # A tag that another run created moments ago gets its run there.
+              git fetch --quiet origin "+refs/tags/$tag:refs/tags/$tag"
+              created=$(git for-each-ref "refs/tags/$tag" --format='%(taggerdate:unix)')
+              if (( $(date +%s) - created < 120 )); then
+                echo "Another run created $tag moments ago and starts its release."
+                return 0
+              fi
+              # The tag is older and has no run, for example because the run that
+              # created it stopped before this step could start the release.
+              echo "$tag has no Release run."
+            else
+              git tag -a "$tag" -m "harness-bridge $tag"
+              if ! git push origin "refs/tags/$tag"; then
+                echo "tag $tag raced with another run; that run starts the release."
+                return 0
+              fi
             fi
-            git tag -a "$tag" -m "harness-bridge $tag"
-            git push origin "refs/tags/$tag" ||
-              echo "tag $tag raced with another run; skipping"
+            gh workflow run release.yml --ref "$tag"
+            echo "Started the Release workflow for $tag."
           }
 
           for attempt in 1 2 3 4 5; do
@@ -49,14 +75,14 @@ jobs:
             if [[ -z "$version" ]]; then
               echo "No unversioned app changes."
               current=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-              tag_release "$current"
+              start_release "$current"
               exit 0
             fi
 
             git add Cargo.toml Cargo.lock
             git commit -m "chore(release): bump version to v$version"
             if git push origin HEAD:refs/heads/main; then
-              tag_release "$version"
+              start_release "$version"
               exit 0
             fi
 

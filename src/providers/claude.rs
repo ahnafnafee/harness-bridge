@@ -557,14 +557,24 @@ impl super::Provider for ClaudeProvider {
             )
             .ok();
         }
-        let registered_desktop = if opts.dry_run
-            || s.parent_session.is_some()
-            || self.claude_home != crate::util::default_claude_home()
+        // The Claude Desktop app lists a session only through its own registry.
+        // A child gets no entry of its own, and a temporary home must stay out
+        // of the real app. A dry run names the instance and writes nothing.
+        let (registered_in_desktop, desktop_registry) = match self
+            .desktop_registry(s.parent_session.is_some())
         {
-            false
-        } else {
-            self.register_desktop_entry(&path, &session_id, &title, &cwd, s)
-                .unwrap_or(false)
+            None => (false, Value::Null),
+            Some(roots) => {
+                match self.register_desktop_entry(&roots, &session_id, &title, &cwd, s, opts.dry_run)
+                {
+                    Err(error) => (false, json!(format!("error: {error}"))),
+                    Ok(None) => (
+                        false,
+                        json!("The registry of the Claude Desktop app holds no session, so the app does not list this session."),
+                    ),
+                    Ok(Some(dir)) => (!opts.dry_run, json!(dir.to_string_lossy())),
+                }
+            }
         };
 
         Ok(WriteOutcome {
@@ -572,7 +582,8 @@ impl super::Provider for ClaudeProvider {
             location: path.to_string_lossy().to_string(),
             native_id: session_id,
             extra: json!({"records": records.len(), "slug": slug, "dry_run": opts.dry_run,
-                          "registered_in_desktop": registered_desktop}),
+                          "registered_in_desktop": registered_in_desktop,
+                          "desktop_registry": desktop_registry}),
         })
     }
 }
@@ -643,100 +654,164 @@ fn turns_count(s: &Session) -> i64 {
         .count() as i64
 }
 
+/// Roots of the session registry of the Claude Desktop app, in the order of
+/// the app versions that use them. Version 18 and later keep the data in
+/// `Claude-Data` next to the app packages, and earlier versions wrote below
+/// the package. `%APPDATA%` is the last fallback. A root holds one directory
+/// for each workspace, and a workspace holds one for each instance.
+fn desktop_registry_roots(local: Option<&Path>, appdata: Option<&Path>) -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(local) = local {
+        let mut keep = |entry: std::fs::DirEntry, tail: &[&str]| {
+            let mut root = entry.path();
+            for part in tail {
+                root = root.join(part);
+            }
+            if root.is_dir() {
+                roots.push(root);
+            }
+        };
+        for entry in std::fs::read_dir(local.join("Claude-Data"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+        {
+            keep(entry, &["claude-code-sessions"]);
+        }
+        for entry in std::fs::read_dir(local.join("Packages"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+        {
+            if entry.file_name().to_string_lossy().starts_with("Claude") {
+                keep(
+                    entry,
+                    &["LocalCache", "Roaming", "Claude", "claude-code-sessions"],
+                );
+            }
+        }
+    }
+    if let Some(appdata) = appdata {
+        let root = appdata.join("Claude").join("claude-code-sessions");
+        if root.is_dir() {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
+/// The instance directory of one registry root that lists the most sessions.
+/// An instance that already lists sessions of `cwd` wins over a larger one.
+fn listing_instance(root: &Path, cwd: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let mut best: Option<(std::path::PathBuf, usize, bool)> = None;
+    for ws in std::fs::read_dir(root)?.filter_map(|e| e.ok()) {
+        let ws_path = ws.path();
+        if !ws_path.is_dir() {
+            continue;
+        }
+        for inst in std::fs::read_dir(&ws_path)?.filter_map(|e| e.ok()) {
+            let inst_path = inst.path();
+            if !inst_path.is_dir() {
+                continue;
+            }
+            let mut count = 0usize;
+            let mut cwd_match = false;
+            for f in std::fs::read_dir(&inst_path)?.filter_map(|e| e.ok()) {
+                let fname = f.file_name().to_string_lossy().to_string();
+                if fname.starts_with("local_") && fname.ends_with(".json") {
+                    count += 1;
+                    if !cwd_match {
+                        if let Ok(o) = serde_json::from_str::<Value>(
+                            &std::fs::read_to_string(f.path()).unwrap_or_default(),
+                        ) {
+                            if o.get("cwd").and_then(|c| c.as_str()) == Some(cwd) {
+                                cwd_match = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if count > 0 {
+                let better = match &best {
+                    None => true,
+                    Some((_, bc, bm)) => (cwd_match && !(*bm)) || (cwd_match == *bm && count > *bc),
+                };
+                if better {
+                    best = Some((inst_path, count, cwd_match));
+                }
+            }
+        }
+    }
+    Ok(best.map(|(path, _, _)| path))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The home and the registry roots that stand in for the real ones in a test.
+    static TEST_DESKTOP: std::cell::RefCell<Option<(std::path::PathBuf, Vec<std::path::PathBuf>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The Claude Code home of the user and the registry roots that exist on this
+/// machine. A test supplies its own, so that no test reaches the registry of the
+/// real app.
+#[cfg(not(test))]
+fn user_home_and_registry_roots() -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+    (
+        crate::util::default_claude_home(),
+        desktop_registry_roots(
+            std::env::var_os("LOCALAPPDATA").as_deref().map(Path::new),
+            std::env::var_os("APPDATA").as_deref().map(Path::new),
+        ),
+    )
+}
+
+#[cfg(test)]
+fn user_home_and_registry_roots() -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+    TEST_DESKTOP
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(|| (crate::util::default_claude_home(), Vec::new()))
+}
+
 impl ClaudeProvider {
+    /// The registry roots that a write may use. A temporary home must not
+    /// register a session in the real app, and a child gets no entry of its own.
+    fn desktop_registry(&self, child: bool) -> Option<Vec<std::path::PathBuf>> {
+        if child {
+            return None;
+        }
+        let (home, roots) = user_home_and_registry_roots();
+        (self.claude_home == home).then_some(roots)
+    }
+
     /// The Claude Desktop app does not scan `~/.claude/projects` — it keeps its own
-    /// registry under
-    /// `%LOCALAPPDATA%/Packages/Claude_*/LocalCache/Roaming/Claude/claude-code-sessions/
-    /// <workspace>/<instance>/local_<uuid>.json`, binding UI sessions to CLI session
-    /// files via `cliSessionId`. Register the new session there so it shows up.
+    /// registry of `<workspace>/<instance>/local_<uuid>.json` entries that bind UI
+    /// sessions to CLI session files through `cliSessionId`. A dry run only names
+    /// the instance that a real write uses.
     fn register_desktop_entry(
         &self,
-        _cli_path: &Path,
+        roots: &[std::path::PathBuf],
         session_id: &str,
         title: &str,
         cwd: &str,
         s: &Session,
-    ) -> anyhow::Result<bool> {
-        let mut registry_roots: Vec<std::path::PathBuf> = Vec::new();
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let local = std::path::PathBuf::from(local);
-            if let Ok(pkgs) = std::fs::read_dir(local.join("Packages")) {
-                for p in pkgs.filter_map(|e| e.ok()) {
-                    let name = p.file_name().to_string_lossy().to_string();
-                    if name.starts_with("Claude") {
-                        let root = p
-                            .path()
-                            .join("LocalCache")
-                            .join("Roaming")
-                            .join("Claude")
-                            .join("claude-code-sessions");
-                        if root.is_dir() {
-                            registry_roots.push(root);
-                        }
-                    }
-                }
+        dry_run: bool,
+    ) -> anyhow::Result<Option<std::path::PathBuf>> {
+        // The first root that holds sessions receives the entry, so that a
+        // registry left behind by an earlier app version stays untouched.
+        let mut chosen = None;
+        for root in roots {
+            if let Some(instance) = listing_instance(root, cwd)? {
+                chosen = Some(instance);
+                break;
             }
         }
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            let root = std::path::PathBuf::from(appdata)
-                .join("Claude")
-                .join("claude-code-sessions");
-            if root.is_dir() {
-                registry_roots.push(root);
-            }
-        }
-        if registry_roots.is_empty() {
-            return Ok(false);
-        }
-
-        // pick the instance dir holding the most registry entries; prefer one that
-        // already contains sessions for this cwd
-        let mut best: Option<(std::path::PathBuf, usize, bool)> = None;
-        for root in &registry_roots {
-            for ws in std::fs::read_dir(root)?.filter_map(|e| e.ok()) {
-                let ws_path = ws.path();
-                if !ws_path.is_dir() {
-                    continue;
-                }
-                for inst in std::fs::read_dir(&ws_path)?.filter_map(|e| e.ok()) {
-                    let inst_path = inst.path();
-                    if !inst_path.is_dir() {
-                        continue;
-                    }
-                    let mut count = 0usize;
-                    let mut cwd_match = false;
-                    for f in std::fs::read_dir(&inst_path)?.filter_map(|e| e.ok()) {
-                        let fname = f.file_name().to_string_lossy().to_string();
-                        if fname.starts_with("local_") && fname.ends_with(".json") {
-                            count += 1;
-                            if !cwd_match {
-                                if let Ok(o) = serde_json::from_str::<Value>(
-                                    &std::fs::read_to_string(f.path()).unwrap_or_default(),
-                                ) {
-                                    if o.get("cwd").and_then(|c| c.as_str()) == Some(cwd) {
-                                        cwd_match = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if count > 0 {
-                        let better = match &best {
-                            None => true,
-                            Some((_, bc, bm)) => {
-                                (cwd_match && !(*bm)) || (cwd_match == *bm && count > *bc)
-                            }
-                        };
-                        if better {
-                            best = Some((inst_path, count, cwd_match));
-                        }
-                    }
-                }
-            }
-        }
-        let Some(inst_dir) = best.map(|(p, _, _)| p) else {
-            return Ok(false);
+        let Some(inst_dir) = chosen else {
+            return Ok(None);
         };
+        if dry_run {
+            return Ok(Some(inst_dir));
+        }
 
         let local_uuid = crate::util::uuid7(s.created_ms, &format!("claude-desktop|{}", s.id));
         let entry = json!({
@@ -765,6 +840,6 @@ impl ClaudeProvider {
             inst_dir.join(format!("local_{local_uuid}.json")),
             entry.to_string(),
         )?;
-        Ok(true)
+        Ok(Some(inst_dir))
     }
 }

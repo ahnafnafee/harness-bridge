@@ -101,6 +101,14 @@ The port is idempotent: same source + preset -> same new session id.
 - **Claude Code writes** drop harness-context messages (no developer channel): user prompts, assistant replies,
   reasoning, tool calls/results and compaction summaries are kept. A session without a destination folder is
   refused with a message that asks for `--cwd`, because an empty folder puts the transcript where no reader lists it.
+  The Claude Desktop app does not read `~/.claude/projects` for its session list: it lists a session only through its
+  own registry of `local_<uuid>.json` entries. A top-level write into the user's Claude Code home adds one entry.
+  Version 18 and later of the app keep that registry under `%LOCALAPPDATA%\Claude-Data\<package>\claude-code-sessions`,
+  earlier versions below the app package, and the first location that holds sessions receives the entry. The write
+  reports `registered_in_desktop` and names the registry in `desktop_registry`. 0.7.1 and earlier did not search
+  `Claude-Data`, so migrate such a session again to list it. Tests supply a temporary registry and never reach
+  the registry of the real app. Version 18 reads the registry when it starts and keeps the session list in memory
+  (read from the code of 18.57950, not observed), so the user must restart the Claude Desktop app after a migration.
 - **Codex reads**: current Desktop rollouts also carry `additional_tools` tool catalogs (retained as
   `tool-registry` notes), delegation receipts without a `call_id` (skipped, like the transcript reader
   skips them), and compressed `.jsonl.zst` rollouts (discovered, and usable as the desktop template

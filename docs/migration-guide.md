@@ -29,7 +29,7 @@ harness-bridge migrate "Fridge energy math" --from chatgpt --to claude --export 
 harness-bridge migrate "Fridge energy math" --from chatgpt --to claude --export chatgpt-export.zip --cwd "D:\chats\fridge"
 ```
 
-Resume it from that folder with `claude --resume <native id>`, or open it from the Claude Desktop Code tab, where the chat is registered.
+Resume it from that folder with `claude --resume <native id>`, or open it in the Claude Desktop app, which lists the session through its registry (see [Opening in the Claude Desktop app](#opening-in-the-claude-desktop-app)).
 
 What carries over:
 
@@ -124,6 +124,26 @@ Pruning retains a notice and the beginning/end of shortened tool outputs; it is 
 After importing or updating a chat, reopen or refresh Codex Desktop so it reloads the rollout and registry. For a chat already loaded in memory, restart the app before resuming.
 
 `python scripts/verify_codex_resume.py <rollout> --codex <executable>` tests an isolated copy with the real app-server and a local Responses stub. It checks request size and unsigned reasoning across a harmless plan-tool continuation. Custom HTTP providers may send full history instead of `previous_response_id`; the probe reports which mode it observed. `--resume-first <parent rollout>` loads a parent thread before the probed child. On Windows, pass the real `codex.exe` and not a `.cmd` wrapper, because the wrapper leaves the app-server running when the probe stops it. This local replay contract makes no remote model calls and does not establish acceptance by the remote service.
+
+## Opening in the Claude Desktop app
+
+Claude Code lists the sessions of a folder from `~/.claude/projects`. The Claude Desktop app does not read that folder for its session list. It lists a session only when its own registry holds an entry for it. When harness-bridge writes a top-level session into the Claude Code home that the app uses, it adds that entry.
+
+On Windows, the app keeps the registry in a different place in each version:
+
+- Version 18 and later: `%LOCALAPPDATA%\Claude-Data\<package>\claude-code-sessions\`
+- Earlier versions: `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code-sessions\`
+
+harness-bridge 0.7.1 and earlier did not search `Claude-Data`. With version 18 it wrote the transcript, and the app did not list the session. To list such a session, migrate it again from the source. A repeated migration replaces the destination transcript, so preserve the turns that you added in the destination first.
+
+The migration output reports the result in two fields of `extra`:
+
+- `registered_in_desktop` is `true` when the write added the registry entry.
+- `desktop_registry` names the registry directory that received the entry. A dry run names the directory and writes nothing. When the computer has no registry with sessions, this field gives that reason.
+
+A session that you write with `--claude-home` to another folder gets no entry, and a child session gets no entry of its own.
+
+The app can be open during the migration. Restart it afterwards. Version 18 reads the registry when it starts and keeps the session list in memory, and it does not watch the folder. This comes from the code of version 18.57950, not from an observation of the sidebar.
 
 ## Resuming in Antigravity
 

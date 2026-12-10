@@ -634,3 +634,205 @@ fn a_session_without_a_folder_needs_a_destination_folder() {
         .join(format!("{}.jsonl", outcome.native_id));
     assert!(written.exists());
 }
+
+/// Registry entries of the Claude Desktop app in one instance directory.
+fn registry_entries(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("local_") && name.ends_with(".json")
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+/// Points the Claude Desktop registration of one test at a temporary home and
+/// registry. No test reaches the registry of the real app.
+struct RegistryGuard;
+
+impl RegistryGuard {
+    fn new(home: std::path::PathBuf, roots: Vec<std::path::PathBuf>) -> Self {
+        TEST_DESKTOP.with(|slot| *slot.borrow_mut() = Some((home, roots)));
+        Self
+    }
+
+    /// Replaces the registry roots while the guard is active.
+    fn set_roots(&self, roots: Vec<std::path::PathBuf>) {
+        TEST_DESKTOP.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let home = slot.as_ref().unwrap().0.clone();
+            *slot = Some((home, roots));
+        });
+    }
+}
+
+impl Drop for RegistryGuard {
+    fn drop(&mut self) {
+        TEST_DESKTOP.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn desktop_registry_roots_cover_each_location_of_the_app_data() {
+    let dir = std::env::temp_dir().join(format!(
+        "hb-claude-roots-{}",
+        uuid7(
+            chrono::Utc::now().timestamp_millis(),
+            "desktop-registry-roots"
+        )
+    ));
+    let make = |relative: &str| {
+        let path = dir.join(relative);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    // version 18 of the app keeps its data next to the packages
+    let relocated = make("Local/Claude-Data/claude_pkg/claude-code-sessions");
+    let package = make("Local/Packages/Claude_pkg/LocalCache/Roaming/Claude/claude-code-sessions");
+    let roaming = make("Roaming/Claude/claude-code-sessions");
+    // data of another app, and a data directory without the registry, add nothing
+    make("Local/Claude-Data/claude_pkg/storage");
+    make("Local/Packages/Other_app/LocalCache/Roaming/Claude/claude-code-sessions");
+    make("Local/Packages/Claude_old/LocalCache/Roaming/Claude/config.json");
+    // the order follows the app versions: version 18 and later, then the
+    // package registry of an earlier version, then the roaming fallback
+    assert_eq!(
+        desktop_registry_roots(Some(&dir.join("Local")), Some(&dir.join("Roaming"))),
+        vec![relocated, package, roaming]
+    );
+    assert!(desktop_registry_roots(Some(&dir.join("absent")), None).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_real_write_lists_the_session_in_the_claude_desktop_app() {
+    let fixture = Fixture::new(&[message("root", "user", json!("hello"))]);
+    let mut session = fixture.read().unwrap();
+    session.cwd = Some("D:\\work\\demo".into());
+    let dir = std::env::temp_dir().join(format!(
+        "hb-claude-desktop-{}",
+        uuid7(
+            chrono::Utc::now().timestamp_millis(),
+            "desktop-registry-write"
+        )
+    ));
+    let root = dir.join("Local/Claude-Data/claude_pkg/claude-code-sessions");
+    // the instance that already lists this folder holds fewer entries than the
+    // other instance
+    let listed = root.join("workspace/instance-listed");
+    let other = root.join("workspace/instance-other");
+    // the registry that an earlier app version left behind lists this folder
+    // more often
+    let stale_root =
+        dir.join("Local/Packages/Claude_old/LocalCache/Roaming/Claude/claude-code-sessions");
+    let stale = stale_root.join("workspace/instance-stale");
+    for instance in [&listed, &other, &stale] {
+        std::fs::create_dir_all(instance).unwrap();
+    }
+    let existing = "local_11111111-1111-4111-8111-111111111111.json";
+    std::fs::write(
+        listed.join(existing),
+        json!({"sessionId": "local_11111111-1111-4111-8111-111111111111",
+               "cwd": "D:\\work\\demo"})
+        .to_string(),
+    )
+    .unwrap();
+    for index in 0..3 {
+        std::fs::write(
+            other.join(format!("local_{index}.json")),
+            json!({"cwd": "C:\\elsewhere"}).to_string(),
+        )
+        .unwrap();
+    }
+    for index in 0..5 {
+        std::fs::write(
+            stale.join(format!("local_{index}.json")),
+            json!({"cwd": "D:\\work\\demo"}).to_string(),
+        )
+        .unwrap();
+    }
+    let home = fixture.dir.join("target");
+    let roots = desktop_registry_roots(Some(&dir.join("Local")), None);
+    assert_eq!(roots, vec![root.clone(), stale_root.clone()]);
+    let guard = RegistryGuard::new(home.clone(), roots);
+    let provider = ClaudeProvider::new(home);
+
+    // a dry run names the instance and writes nothing
+    let preview = provider
+        .write(
+            &session,
+            &WriteOpts {
+                dry_run: true,
+                ..WriteOpts::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(preview.extra["registered_in_desktop"], false);
+    assert_eq!(
+        Path::new(preview.extra["desktop_registry"].as_str().unwrap()),
+        listed
+    );
+    assert_eq!(registry_entries(&listed).len(), 1);
+
+    // a real write adds one entry that binds the new transcript to a UI session
+    let outcome = provider.write(&session, &WriteOpts::default()).unwrap();
+    assert_eq!(outcome.extra["registered_in_desktop"], true);
+    assert_eq!(
+        Path::new(outcome.extra["desktop_registry"].as_str().unwrap()),
+        listed
+    );
+    let entry_path = registry_entries(&listed)
+        .into_iter()
+        .find(|path| path.file_name().unwrap() != existing)
+        .unwrap();
+    let entry: Value =
+        serde_json::from_str(&std::fs::read_to_string(&entry_path).unwrap()).unwrap();
+    assert_eq!(entry["cliSessionId"], outcome.native_id.as_str());
+    assert_eq!(entry["cwd"], "D:\\work\\demo");
+    assert_eq!(entry["isArchived"], false);
+    assert_eq!(
+        entry_path.file_name().unwrap().to_string_lossy(),
+        format!("{}.json", entry["sessionId"].as_str().unwrap())
+    );
+    assert_eq!(registry_entries(&other).len(), 3);
+    assert_eq!(registry_entries(&stale).len(), 5);
+
+    // a repeated migration replaces the same entry and adds no second one
+    provider.write(&session, &WriteOpts::default()).unwrap();
+    assert_eq!(registry_entries(&listed).len(), 2);
+
+    // a child shows below its parent and gets no entry of its own
+    let mut child = session.clone();
+    child.parent_session = Some("parent".into());
+    let outcome = provider.write(&child, &WriteOpts::default()).unwrap();
+    assert_eq!(outcome.extra["registered_in_desktop"], false);
+    assert!(outcome.extra["desktop_registry"].is_null());
+    assert_eq!(registry_entries(&listed).len(), 2);
+
+    // a registry without sessions leaves the session unlisted and says so
+    let empty_root = dir.join("Local/Claude-Data/claude_new/claude-code-sessions");
+    let empty_instance = empty_root.join("workspace/instance");
+    std::fs::create_dir_all(&empty_instance).unwrap();
+    guard.set_roots(vec![empty_root.clone()]);
+    let outcome = provider.write(&session, &WriteOpts::default()).unwrap();
+    assert_eq!(outcome.extra["registered_in_desktop"], false);
+    assert!(outcome.extra["desktop_registry"]
+        .as_str()
+        .unwrap()
+        .contains("holds no session"));
+    assert_eq!(std::fs::read_dir(&empty_instance).unwrap().count(), 0);
+
+    // only the home of the user registers: another home and a child do not.
+    let another = ClaudeProvider::new(fixture.dir.join("another-home"));
+    assert!(another.desktop_registry(false).is_none());
+    assert!(provider.desktop_registry(true).is_none());
+    // without a test registry, the default home finds no registry at all, so no
+    // test reaches the registry of the real app
+    drop(guard);
+    let default = ClaudeProvider::new(crate::util::default_claude_home());
+    assert_eq!(default.desktop_registry(false), Some(Vec::new()));
+    std::fs::remove_dir_all(dir).unwrap();
+}

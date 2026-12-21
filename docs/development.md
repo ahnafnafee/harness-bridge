@@ -28,6 +28,9 @@
 | `src/providers/codex/tests.rs` | DSH-to-Codex conversion regression coverage. |
 | `src/providers/{claude,zcode,agy}.rs` | Other providers' native formats and registration. |
 | `src/providers/qoder.rs`, `src/providers/qoder/` | Qoder CLI branch/context handling, native writer, IDE transcript reader and read-only desktop history. |
+| `src/providers/pi.rs` | Pi and Oh My Pi session trees. |
+| `src/providers/qwen.rs` | Qwen Code project transcripts. |
+| `src/providers/opencode.rs` | OpenCode SQLite store. |
 | `src/providers/web/mod.rs` | Web export detection, the read-only web provider, attachment references and copies, and the event builder that keeps tool calls and results paired. |
 | `src/providers/web/export.rs` | Zip, folder and single-file access to an export. |
 | `src/providers/web/{chatgpt,claude_web,gemini_web}.rs` | Each web app's export records and visible-branch conversion. |
@@ -48,6 +51,8 @@ The shared size policy checks serialized normalized event characters before writ
 Portable exports serialize that same model into the [portable format](portable-format.md), preserving archive/context separation without applying a destination budget. Files with unavailable context use version 2 and retain a reason plus any readable checkpoint items as a recovery seed. `--rebuild-resume-context` reconstructs from that seed or the readable archive, adds a notice, and preflights the entire family before writes. Unknown/malformed active items remain hard errors. Loading validates the raw payload checksum before deserializing it, then validates the complete family. A read-only in-memory provider exposes those sessions to the existing family pipeline, so the receiving PC never opens source stores. Receiver-generated parent placement metadata takes precedence over historical migration metadata.
 
 ## Local validation
+
+Run `cargo test --locked --test route_matrix` for cross-provider conversions in temporary stores. A successful read-back checks the bridge reader and writer together. To check what a client actually sends after resuming, see [native validation](native-validation.md).
 
 ```sh
 cargo fmt --all -- --check

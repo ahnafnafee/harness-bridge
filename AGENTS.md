@@ -3,10 +3,19 @@
 Instructions for AI coding agents (Claude Code, Codex, ZCode, dsh subagents, …) that use
 `harness-bridge` to migrate sessions on the user's behalf. Humans benefit from reading this too.
 
+## Maintaining this repository
+
+After changing harness-bridge itself, run the tests, commit the relevant changes, push the branch
+and install the updated tool locally. Verify the installed CLI on `PATH` by checking its version
+and exercising the changed behavior. This workflow applies only to this repository.
+Always ask for separate confirmation immediately before merging a pull request and wait for approval.
+
 ## What this tool is
 
 `harness-bridge` converts coding-agent session transcripts between harnesses:
-`dsh` (DeepSeek Harness) ↔ `codex` (Codex Desktop/CLI) ↔ `claude` (Claude Code) ↔ `zcode` ↔ `agy` (Antigravity CLI) ↔ `agy-ide` (Antigravity IDE and desktop app) ↔ `qoder` (Qoder CLI). Qoder IDE (`qoder-ide`) is a read-only source.
+`dsh` (DeepSeek Harness), `codex` (Codex Desktop/CLI), `claude` (Claude Code), `zcode`, `agy` (Antigravity CLI),
+`agy-ide` (Antigravity IDE and desktop app), `qoder` (Qoder CLI), `pi` (Pi), `omp` (Oh My Pi),
+`qwen` (Qwen Code) and `opencode` (OpenCode). Qoder IDE (`qoder-ide`) is a read-only source.
 It reads the source, converts through a normalized model, and writes a native session the target
 harness can list and resume. Nothing in the source is modified. It also reads the data exports of
 ChatGPT, claude.ai and Gemini as read-only sources (`chatgpt`, `claude-web`, `gemini-web`).
@@ -18,9 +27,11 @@ ChatGPT, claude.ai and Gemini as read-only sources (`chatgpt`, `claude-web`, `ge
 - The user wants a session to appear in a harness it was not created in.
 - The user wants to continue a ChatGPT, claude.ai or Gemini web chat locally, or asks what to do with one
   of those data exports. Web apps have no import: chats move out of them, never into them.
+- The user wants a brief handoff from retained context. Use `inspect` or its alias `handoff`.
 
-Do NOT use it to: merge two sessions, edit conversation content, or export human-readable transcripts
-(it writes native harness stores and portable session data, not markdown).
+The tool cannot merge sessions, edit conversation content or produce a full human-readable transcript.
+Even `--preset full` produces a bounded excerpt. Review messages, summaries and paths for sensitive
+information before sharing output. Use portable `export` to preserve the normalized archive.
 
 ## Commands
 
@@ -29,6 +40,9 @@ The bare command opens the terminal workbench when attached to a terminal. `tui`
 ```bash
 harness-bridge list                                   # all providers, with ids, titles, migrated flags
 harness-bridge list --provider dsh                    # one provider
+harness-bridge list --source pi --here -n 5 --jsonl   # one session per line in this folder
+harness-bridge inspect --from pi --here --recent 1    # newest Pi session in this folder
+harness-bridge handoff <id> --from pi --preset standard --write-md handoff.md
 harness-bridge migrate <id-prefix-or-title> --from dsh --to codex
 harness-bridge migrate <query> --from dsh --to codex --cwd "F:\\target\\dir" --name "New name"
 harness-bridge migrate <query> --dry-run              # full conversion, nothing written
@@ -38,12 +52,16 @@ harness-bridge list --export chatgpt-export.zip       # web export; the app is d
 harness-bridge migrate <query> --from chatgpt --to claude --export chatgpt-export.zip --cwd "D:\\chats\\topic"
 ```
 
+For [handoffs](docs/interfaces.md#session-search-and-handoffs), supply a query or a one-based
+`--recent N` rank. Use an id if you already know the intended session. `--write-md` requires a new path.
+
 Conversion flags: `--cwd` (target base directory), `--name` (display title), `--dry-run`,
 `--resume-max-chars` (normalized context character budget, default 750,000),
 `--prune-resume-context` (explicit output shortening with the archive preserved),
 `--rebuild-resume-context` (import/migrate: explicit recovery of unavailable context),
 `--include-subagents` (saved children with translated parent links), plus home overrides
-`--dsh-home`, `--codex-home`, `--claude-home`, `--zcode-db`, `--agy-dir`, `--agy-ide-dir`, `--qoder-home`, `--qoder-ide-db` (use these for testing against
+`--dsh-home`, `--codex-home`, `--claude-home`, `--zcode-db`, `--agy-dir`, `--agy-ide-dir`, `--qoder-home`, `--qoder-ide-db`,
+`--pi-home`, `--omp-home`, `--qwen-home`, `--opencode-home` (use these for testing against
 throwaway homes; see Testing below).
 
 Portable exports preserve the normalized archive and retained context in a versioned JSON file. Export reads
@@ -63,7 +81,7 @@ caveat as local migrations; preserve any later destination turns before repeatin
 3. **Ask about `--cwd` when it matters.** The default target cwd is the *source* session's original working
    directory. If the user wants the new thread "based" elsewhere (common for Codex), pass `--cwd`. Explain that
    `--cwd` changes only the new session's base directory — history content and file paths are never rewritten.
-   An Antigravity conversation without a workspace has no folder. The Claude Code and Qoder targets then
+   An Antigravity conversation without a workspace has no folder. Claude Code, Qoder, Pi, Oh My Pi, Qwen Code and OpenCode then
    require `--cwd`, so ask for that folder.
 4. **Re-runs update in place.** A ledger (`~/.codex/dsh-imports.json`) maps source session → target thread, and writes
    are deterministic (same source → same target id). Re-running can overwrite turns added in the destination;
@@ -84,6 +102,10 @@ preset's `sync.mjs` for desktop visibility) rather than picking a different pres
 The port is idempotent: same source + preset -> same new session id.
 
 ## Provider caveats (tell the user when relevant)
+
+- **Pi, Oh My Pi, Qwen Code and OpenCode** have separate stores. Check the [directory overrides](docs/interfaces.md#pi-oh-my-pi-qwen-code-and-opencode)
+  and [native validation scope](docs/native-validation.md) before making claims about continuation.
+  Review `extra.fidelity` in a JSON preview for [known changes](docs/migration-guide.md#review-a-conversion).
 
 - **Qoder**: `qoder` / `qoder-cli` reads and writes native CLI project transcripts under `QODER_CONFIG_DIR` or `~/.qoder`; `qoder-ide` reads IDE hook transcripts and desktop history without writing the IDE database. A matching native transcript supplies desktop resume context when present. Otherwise explicit recovery is required. Unsupported replacement/compression state also requires recovery; malformed content and incomplete checkpoints fail. CLI writes preserve a normalized archive sidecar and do not register in the IDE. The writer refuses a source that has a tool call without a result, which a cancelled turn leaves behind. Qoder 1.1.85 discovery was verified; authenticated continuation was not. Use `--qoder-home` and `--qoder-ide-db` for isolated tests.
 
@@ -196,7 +218,7 @@ validating an `agy-ide` conversion.
 
 ## Never do this
 
-- Never edit or delete anything under the source harness's store (`~/.dsh`, `~/.claude`, `~/.zcode`, `~/.gemini`).
+- Never edit or delete anything under the source harness's store, including any database or archive sidecar.
 - Never write to the real codex home while validating a suspected-bad conversion — use a throwaway home.
 - Never write a test conversation into the real Antigravity stores (`~/.gemini/antigravity-cli`,
   `~/.gemini/antigravity`) to validate a conversion — use `--agy-dir <throwaway dir>` and `--dry-run`.

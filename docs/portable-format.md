@@ -8,7 +8,9 @@ harness-bridge import session.hbridge.json --to codex --cwd "/path/on/receiving/
 harness-bridge import session.hbridge.json --to codex --cwd "/path/on/receiving/machine"
 ```
 
-The source and destination can each be `dsh`, `codex`, `claude`, `zcode`, `agy`, `agy-ide`, or `qoder`, including the same harness on different machines. Both PCs need harness-bridge 0.3.0 or later. The source can also be a web export read with `--export` (`chatgpt`, `claude-web` or `gemini-web`); those files keep attachment references but not the attached files, and the receiving PC needs 0.4.0 or later. The exporting PC needs only its source store; the receiving PC needs only the chosen destination's initialized store and any required local template.
+Any [read/write provider](../README.md#supported-tools) can be the source or destination, including the same harness on different machines. Both PCs need harness-bridge 0.3.0 or later and a build that recognizes the source. The receiver must also support the destination. For `pi`, `omp`, `qwen` and `opencode`, check `harness-bridge providers` on each machine. Versions through 0.7.2 predate these adapters.
+
+The source can also be a web export read with `--export` (`chatgpt`, `claude-web` or `gemini-web`). Those files keep attachment references only, and the receiving PC needs 0.4.0 or later. The exporting PC needs only its source store. The receiving PC needs only the chosen destination's initialized store and any required local template.
 
 ## Envelope
 

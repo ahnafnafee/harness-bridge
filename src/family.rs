@@ -5,6 +5,8 @@ use crate::{
 use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+mod fidelity;
+
 pub(crate) const MAX_SESSIONS: usize = 1024;
 
 pub fn migrate(
@@ -114,6 +116,7 @@ pub fn migrate(
             outcome
         };
         outcome.extra["parent_session"] = json!(session.parent_session);
+        outcome.extra["fidelity"] = fidelity::report(&session, &outcome.provider);
         outcomes.push(outcome);
     }
     let mut root = outcomes.remove(0);

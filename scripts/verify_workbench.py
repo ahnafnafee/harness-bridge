@@ -26,7 +26,9 @@ def verify(bridge, qoder=None, expected_assets=None):
         project.mkdir()
         homes = {"dsh": root / "dsh", "codex": root / "codex", "claude": root / "claude",
                  "zcode_db": root / "zcode/db.sqlite", "agy": root / "agy", "agy_ide": root / "agy-ide",
-                 "qoder": root / "qoder", "qoder_ide_db": root / "ide/main.sqlite"}
+                 "qoder": root / "qoder", "qoder_ide_db": root / "ide/main.sqlite",
+                 "pi": root / "pi", "omp": root / "omp", "qwen": root / "qwen",
+                 "opencode": root / "opencode"}
         source = homes["claude"] / "projects/demo/11111111-2222-4333-8444-555555555555.jsonl"
         source.parent.mkdir(parents=True)
         rows = [{"type": "user", "uuid": "prompt", "parentUuid": None,
@@ -43,7 +45,9 @@ def verify(bridge, qoder=None, expected_assets=None):
         command = [str(bridge), "ui", "--port", "0"]
         flags = {"dsh": "--dsh-home", "codex": "--codex-home", "claude": "--claude-home",
                  "zcode_db": "--zcode-db", "agy": "--agy-dir", "agy_ide": "--agy-ide-dir",
-                 "qoder": "--qoder-home", "qoder_ide_db": "--qoder-ide-db"}
+                 "qoder": "--qoder-home", "qoder_ide_db": "--qoder-ide-db",
+                 "pi": "--pi-home", "omp": "--omp-home", "qwen": "--qwen-home",
+                 "opencode": "--opencode-home"}
         for name, path in homes.items():
             command.extend([flags[name], str(path)])
         creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -110,7 +114,13 @@ def verify(bridge, qoder=None, expected_assets=None):
                 assert response.headers["Content-Type"] == "application/wasm"
                 assert response.headers["Content-Encoding"] == "gzip"
                 assert gzip.decompress(response.read()).startswith(b"\0asm")
-            catalog = api("/api/catalog")["catalog"]
+            def checked_catalog():
+                result = api("/api/catalog")
+                for name, path in homes.items():
+                    assert result["settings"][name] == str(path), name
+                return result["catalog"]
+
+            catalog = checked_catalog()
             assert len(catalog["sessions"]) == 1
             reference = catalog["sessions"][0]
             selection = {"provider": "claude", "id": reference["id"]}
@@ -140,7 +150,10 @@ def verify(bridge, qoder=None, expected_assets=None):
             assert Path(result["location"]).is_file()
             api("/api/preview", {**request, "to": "qoder-ide"}, expected=400)
             expired = api("/api/preview", request)
+            for name in ("pi", "omp", "qwen", "opencode"):
+                homes[name] = root / "alternate" / name
             api("/api/settings", {name: str(path) for name, path in homes.items()})
+            checked_catalog()
             api("/api/write", {"plan_id": expired["plan_id"]}, expected=400)
             assert source.read_bytes() == source_before
             print("PASS: local access checks, discovery, inspection, immutable previews, single-use writes, export, import and settings invalidation")

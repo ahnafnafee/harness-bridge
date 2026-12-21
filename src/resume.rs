@@ -69,18 +69,15 @@ fn prepare_context(session: &mut Session, max_chars: usize, prune: bool) -> anyh
         .filter(|e| !matches!(e.kind, EventKind::Reasoning { .. }))
         .cloned()
         .collect();
-    let reasoning_removed = source.len() - context.len();
     context.insert(0, Event::at(Some(session.updated_ms), EventKind::Message {
         role:Role::User,
         text:"Migration context notice: imported reasoning and tool outputs may be shortened to fit the requested character budget. User requests, assistant text, tool arguments and call IDs are retained. Consult the complete preserved migration transcript for omitted output details before acting.".into(),
         source_kind:Some("migration-context-notice".into()),
     }));
-    let mut shortened = 0;
     for cap in [16_384, 8_192, 4_096, 2_048, 1_024, 512, 256, 128] {
         if size(&context)? <= max_chars {
             break;
         }
-        shortened = 0;
         for (original, event) in source
             .iter()
             .filter(|e| !matches!(e.kind, EventKind::Reasoning { .. }))
@@ -99,7 +96,6 @@ fn prepare_context(session: &mut Session, max_chars: usize, prune: bool) -> anyh
                         .collect();
                     if let EventKind::ToolResult { text: output, .. } = &mut event.kind {
                         *output = format!("{head}\n[output shortened for migration; complete output retained in transcript]\n{tail}");
-                        shortened += 1;
                     }
                 }
             }
@@ -108,10 +104,32 @@ fn prepare_context(session: &mut Session, max_chars: usize, prune: bool) -> anyh
     let after = size(&context)?;
     anyhow::ensure!(after <= max_chars,
         "resume context still needs {after} characters after shortening outputs; protected messages/tool arguments exceed the {max_chars} budget. Compact the source or explicitly raise --resume-max-chars; no destination was written");
+    // Compare only the final pass. Earlier caps may have shortened the same
+    // result several times. Index the pre-prune input, including recovery.
+    let mut pruned_events = Vec::new();
+    let mut retained = context.iter().skip(1);
+    let mut reasoning_removed = 0;
+    for (index, event) in source.iter().enumerate() {
+        if let EventKind::Reasoning { text } = &event.kind {
+            reasoning_removed += 1;
+            pruned_events.push(json!({"index":index, "change":"reasoning_removed",
+                "input_chars":text.chars().count(), "output_chars":0}));
+        } else if let (
+            EventKind::ToolResult { text: input, .. },
+            Some(EventKind::ToolResult { text: output, .. }),
+        ) = (&event.kind, retained.next().map(|e| &e.kind))
+        {
+            if input != output {
+                pruned_events.push(json!({"index":index, "change":"tool_output_shortened",
+                    "input_chars":input.chars().count(), "output_chars":output.chars().count()}));
+            }
+        }
+    }
     session.resume_events = Some(context);
     Ok(
         json!({"input_chars":before, "retained_chars":after, "max_chars":max_chars,
-        "pruned":true, "reasoning_events_removed":reasoning_removed, "tool_outputs_shortened":shortened}),
+        "pruned":true, "reasoning_events_removed":reasoning_removed,
+        "tool_outputs_shortened":pruned_events.len()-reasoning_removed, "pruned_events":pruned_events}),
     )
 }
 
@@ -168,6 +186,12 @@ mod tests {
         let mut s = session(vec![
             Event::at(
                 None,
+                EventKind::Reasoning {
+                    text: "計算".into(),
+                },
+            ),
+            Event::at(
+                None,
                 EventKind::Message {
                     role: Role::User,
                     text: "protected request".into(),
@@ -190,7 +214,7 @@ mod tests {
                 },
             ),
         ]);
-        prepare(
+        let report = prepare(
             &mut s,
             2000,
             Options {
@@ -199,6 +223,16 @@ mod tests {
             },
         )
         .unwrap();
+        let EventKind::ToolResult { text, .. } = &s.resume_events.as_ref().unwrap()[3].kind else {
+            panic!("missing shortened tool output")
+        };
+        assert_eq!(
+            report["pruned_events"],
+            json!([
+                {"index":0,"change":"reasoning_removed","input_chars":2,"output_chars":0},
+                {"index":3,"change":"tool_output_shortened","input_chars":40000,"output_chars":text.chars().count()}
+            ])
+        );
         let context = serde_json::to_string(s.resume_events.as_ref().unwrap()).unwrap();
         assert!(context.contains("protected request"));
         assert!(context.contains("keep"));

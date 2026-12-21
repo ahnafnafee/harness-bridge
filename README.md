@@ -5,7 +5,7 @@
 <h1>harness-bridge</h1>
 
 **Move AI coding sessions between tools.**<br>
-Native session migration for **Codex, Claude Code, Qoder CLI, DeepSeek Harness, ZCode and Antigravity**.
+Move coding sessions between **11 native destinations**, including Codex, Claude Code, Pi, Oh My Pi, Qwen Code and OpenCode.
 
 [**Quick start**](#quick-start) · [**Supported tools**](#supported-tools) · [**Documentation**](#documentation) · [**Changelog**](docs/releases/v0.5.2.md) · [**Feedback**][issues]
 
@@ -25,6 +25,7 @@ You can also move sessions between computers with portable JSON files, or import
 - [Features](#features)
 - [Local browser UI](#local-browser-ui)
 - [Supported tools](#supported-tools)
+- [Inspect a session](#inspect-a-session)
 - [Migrate a coding session](#migrate-a-coding-session)
 - [Move a session to another machine](#move-a-session-to-another-machine)
 - [Continue a web chat](#continue-a-web-chat)
@@ -38,6 +39,12 @@ You can also move sessions between computers with portable JSON files, or import
 <a id="install"></a>
 
 ## Quick start
+
+For the new providers and `inspect` command, build this checkout with stable Rust. The v0.5.1 downloads below predate these features.
+
+```sh
+cargo install --locked --path . --features web-ui
+```
 
 Download **v0.5.1** for your platform, extract the archive, and put the executable on your `PATH`:
 
@@ -107,6 +114,10 @@ See the [interface guide](docs/interfaces.md) for keyboard controls, source loca
 | Codex CLI / Desktop | `codex` | Read and write |
 | Claude Code | `claude` | Read and write |
 | Qoder CLI | `qoder` | Read and write |
+| Pi | `pi` | Read and write |
+| Oh My Pi | `omp` | Read and write |
+| Qwen Code | `qwen` | Read and write |
+| OpenCode | `opencode` | Read and write |
 | DeepSeek Harness | `dsh` | Read and write |
 | ZCode | `zcode` | Read and write |
 | Antigravity CLI | `agy` | Read and write |
@@ -116,7 +127,26 @@ See the [interface guide](docs/interfaces.md) for keyboard controls, source loca
 | claude.ai export | `claude-web` | Read only |
 | Gemini export | `gemini-web` | Read only |
 
-Codex writes require an existing top-level Desktop session as a template. ZCode needs its initialized database. Antigravity writes need no template: user turns, assistant replies, tool calls and tool results become native steps. Imported tool calls carry no model thought signature, and reasoning stays in the migration archive. Antigravity reads keep the thought text of the model as reasoning and join each tool result to its call. A session without a folder needs `--cwd` for the Claude Code and Qoder targets. The Claude Desktop app lists a session only through its own registry, which a Claude Code write updates on Windows. Qoder CLI imports do not register sessions in the Qoder IDE sidebar. See [the Claude Desktop app](docs/migration-guide.md#opening-in-the-claude-desktop-app), [provider details](docs/interfaces.md#qoder) and the [migration guide](docs/migration-guide.md).
+Run `harness-bridge providers` to check your build. For Pi, Oh My Pi, Qwen Code and OpenCode, see [store locations and migration limits](docs/interfaces.md#pi-oh-my-pi-qwen-code-and-opencode).
+
+Codex writes require an existing top-level Desktop session as a template. ZCode and OpenCode need initialized databases. Antigravity writes need no template: user turns, assistant replies, tool calls and tool results become native steps. Imported tool calls carry no model thought signature, and reasoning stays in the migration archive. Antigravity reads keep the thought text of the model as reasoning and join each tool result to its call. For a session without a folder, supply `--cwd` when writing to Claude Code, Qoder, Pi, Oh My Pi, Qwen Code or OpenCode. The Claude Desktop app lists a session only through its own registry, which a Claude Code write updates on Windows. Qoder CLI imports do not register sessions in the Qoder IDE sidebar. See [the Claude Desktop app](docs/migration-guide.md#opening-in-the-claude-desktop-app), [provider details](docs/interfaces.md#qoder) and the [migration guide](docs/migration-guide.md).
+
+## Inspect a session
+
+From the project folder, list the five most recent sessions and preview a handoff for the newest one.
+
+```sh
+harness-bridge list --source pi --here -n 5
+harness-bridge inspect --from pi --here --recent 1
+```
+
+To keep a Markdown copy, select the session by id and write to a new file.
+
+```sh
+harness-bridge handoff "<session-id>" --from pi --preset standard --write-md handoff.md
+```
+
+`handoff` is an alias for `inspect`. Even the `full` preset limits the excerpt to recent retained context. Review messages, summaries and paths for sensitive information before sharing. For the normalized archive and resume context, use [portable export](#move-a-session-to-another-machine). See [preset limits and JSON output](docs/interfaces.md#session-search-and-handoffs).
 
 ## Migrate a coding session
 
@@ -133,7 +163,7 @@ When the preview is correct, write it:
 harness-bridge migrate "<session-id>" --from codex --to claude
 ```
 
-The result includes the destination's native session id and saved location. Use an id prefix or title instead of the full id when it identifies one session; ambiguous queries stop and show the matches.
+The result includes the destination's native session id and saved location. Use an id prefix or title when it identifies one session. Ambiguous queries stop and show the matches. Add `--json` to inspect [what changes during conversion](docs/migration-guide.md#review-a-conversion).
 
 Add `--cwd "/path/to/project"` to set the new session's working directory, `--name "Session title"` to rename it, or `--include-subagents` to copy saved child conversations. Paths recorded inside the history are preserved. [All migration options →](docs/migration-guide.md#options)
 
@@ -188,10 +218,11 @@ For reasoning replay, native storage formats, Codex sidebar behavior and provide
 
 | Guide | Covers |
 | :-- | :-- |
-| [Interactive interfaces](docs/interfaces.md) | Terminal keys, browser setup, source locations and Qoder compatibility. |
+| [Interactive interfaces](docs/interfaces.md) | Terminal keys, browser setup, source locations and provider compatibility. |
 | [Session migration](docs/migration-guide.md) | CLI options, web exports, compaction, Codex resume and child sessions. |
 | [Portable file format](docs/portable-format.md) | Versioned exports, checksums, receiver requirements and recovery. |
 | [Development](docs/development.md) | Architecture, provider implementations and isolated validation. |
+| [Native validation](docs/native-validation.md) | Client versions and credential-free resume checks. |
 | [0.5.2 release notes](docs/releases/v0.5.2.md) | Native DSH session imports and automatic versioning on main. |
 | [0.5.1 release notes](docs/releases/v0.5.1.md) | ZCode Desktop discovery and resume checkpoint fixes. |
 | [0.5.0 release notes](docs/releases/v0.5.0.md) | Terminal workbench, GPUI Kit browser UI and Qoder support. |

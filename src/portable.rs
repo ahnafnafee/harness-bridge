@@ -170,19 +170,9 @@ impl Bundle {
                 );
             }
             anyhow::ensure!(
-                matches!(
-                    session.source.as_str(),
-                    "dsh"
-                        | "codex"
-                        | "claude"
-                        | "zcode"
-                        | "agy"
-                        | "qoder"
-                        | "qoder-ide"
-                        | "chatgpt"
-                        | "claude-web"
-                        | "gemini-web"
-                ),
+                crate::providers::CATALOG
+                    .iter()
+                    .any(|provider| provider.name == session.source),
                 "unsupported source provider {:?}",
                 session.source
             );

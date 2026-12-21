@@ -57,6 +57,66 @@ harness-bridge doctor
 
 A command-only build remains available with `cargo install --locked --path . --no-default-features`. To build just the browser interface and commands, add `--no-default-features --features web-ui`.
 
+## Session search and handoffs
+
+```sh
+harness-bridge list --source qwen --here -n 10 --jsonl
+harness-bridge inspect --from qwen --here --recent 2 --preset minimal
+harness-bridge inspect "<id-prefix>" --from qwen --json
+harness-bridge handoff "<id-prefix>" --from qwen --write-md handoff.md
+```
+
+On `list`, `--source` is an alias for `--provider`, and `-n` is short for `--limit`. Use `--jsonl` for one session object per line, or `--json` for the combined provider report and session list. The two formats are mutually exclusive.
+
+`inspect` and `handoff` are the same command. Pick a provider with `--from` or `--source`, then supply either an id, id prefix or title query, or use `--recent N`. The rank starts at 1 for the newest session in the selected provider after filtering. On both `list` and `inspect`, `--here` matches the current directory exactly, excluding subdirectories. Windows matches ignore letter case and slash direction.
+
+The handoff draws from retained context. If that context is unavailable, inspection stops. Otherwise it includes the latest retained summary when available and limits recent user and assistant messages and tool calls according to `--preset`.
+
+| Preset | Messages | Tool calls | Characters per message or summary |
+| :-- | --: | --: | --: |
+| `minimal` | 3 | 0 | 1,000 |
+| `standard` (default) | 10 | 5 | 2,000 |
+| `verbose` | 20 | 10 | 4,000 |
+| `full` | 50 | 50 | 8,000 |
+
+By default the command prints Markdown. Use `--json` for structured output, including the counts of older messages and calls excluded by the preset in `omitted.messages` and `omitted.tools`. In either case, `--write-md PATH` also saves Markdown and refuses to overwrite an existing file.
+
+Even `full` omits raw tool arguments, tool results and reasoning events. Tool entries include a name and an optional path. Review the excerpt before sharing because messages, summaries and file paths can contain secrets or private information.
+
+For an importable archive with the original retained context, use [portable export](portable-format.md). A Markdown handoff cannot be imported as a session.
+
+## Pi, Oh My Pi, Qwen Code and OpenCode
+
+Use the native store directory to select a library and `--cwd` to choose the project that should own the new session. For example, to preview a Qwen Code session in a separate Pi library, run
+
+```sh
+harness-bridge list --provider qwen
+harness-bridge migrate "<id-prefix>" --from qwen --to pi --pi-home "./test-agent" --cwd "/path/to/project" --dry-run
+```
+
+Remove `--dry-run` to write into `./test-agent/sessions`. Verify the reported native id with `harness-bridge list --provider pi --pi-home "./test-agent"`. Pi's default library will still be unchanged.
+
+| Provider | Directory override | What to select |
+| :-- | :-- | :-- |
+| Pi (`pi`) | `--pi-home` | Agent directory containing `sessions/`. Defaults to `PI_CODING_AGENT_DIR` or `~/.pi/agent`. |
+| Oh My Pi (`omp`) | `--omp-home` | Separate agent directory containing `sessions/`. Defaults to `~/.omp/agent`. For a custom directory, pass it explicitly so the two Pi libraries stay separate. |
+| Qwen Code (`qwen`, alias `qwen-code`) | `--qwen-home` | Qwen configuration directory, normally `~/.qwen`. |
+| OpenCode (`opencode`) | `--opencode-home` | Directory containing `opencode.db`. Defaults to `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode`. |
+
+**Pi and Oh My Pi** use version 3 JSONL journals. The reader follows the last entry's ancestors, so sibling branches stay in the source. After compaction, the summary, retained entries and later turns supply the resume context. Writes require a project folder and a result for each tool call. The journal holds the normalized archive in a custom entry. For native replay, the writer labels developer instructions and summaries as user messages and readable reasoning as assistant text.
+
+**Qwen Code** reads `projects/<project>/chats/`, follows the active parent chain and uses the compressed history when present. Native thought records stay in the archive. Writes require a destination folder and completed tool calls. As with Pi, the writer labels foreign reasoning as assistant text and developer instructions and summaries as user text. Keep the `.hbridge.json` file beside an imported transcript. It holds the normalized archive and identifies the imported portion of the transcript so later native turns can be read separately.
+
+**OpenCode** requires an initialized v2 SQLite store. Open the destination project in OpenCode once to register its worktree, then use that folder or a subdirectory as `--cwd`. Wait for any active turn or compaction to finish before reading a session. Forked or reverted histories are unsupported.
+
+The reader accepts inline messages and reassembles streamed content from `session_part` rows in their recorded order. It rejects gaps, conflicting content and parts with no parent message. The [OpenCode 2.4.5 resume probe](native-validation.md) verified message order in a localhost model request and confirmed both turns in the native export after continuation.
+
+OpenCode imports store the normalized archive in session metadata. The writer pairs a tool call with its later result when the arguments form a JSON object. Other tool events become labeled assistant text. Check `extra.tool_pairs` and `extra.tool_events_as_text` in the preview. To resume from the project folder, use `opencode --session <native-id>`.
+
+For an isolated migration, point `--opencode-home` at a consistent database copy in a separate directory. Close the client before copying and include any outstanding SQLite write-ahead log. The bridge does not launch the client to initialize a store.
+
+See [native validation](native-validation.md) for client versions and the distinction between a bridge read-back and a native continuation.
+
 ## Qoder
 
 Use `qoder` (also accepted as `qoder-cli`) for native CLI reads and writes, and `qoder-ide` for IDE reads:

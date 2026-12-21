@@ -427,7 +427,7 @@ type FileStamp = (u64, Option<std::time::SystemTime>);
 fn destination_paths(outcome: &WriteOutcome) -> Vec<String> {
     let mut paths = Vec::new();
     let location = &outcome.location;
-    if outcome.provider == "zcode" {
+    if matches!(outcome.provider.as_str(), "zcode" | "opencode") {
         let database = location
             .rsplit_once('#')
             .map_or(location.as_str(), |(path, _)| path);

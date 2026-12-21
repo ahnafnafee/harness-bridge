@@ -6,13 +6,16 @@ use crate::{
 };
 use clap::{CommandFactory, Parser, Subcommand};
 use std::io::IsTerminal;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
+
+mod handoff;
 
 #[derive(Parser)]
 #[command(
     name = "harness-bridge",
     version,
-    about = "Browse, preview and migrate coding sessions between harnesses, including Qoder, or continue web chats from their data exports",
+    about = "Browse, preview and migrate coding sessions between harnesses or continue web chats from their data exports",
     long_about = None
 )]
 struct Cli {
@@ -39,6 +42,18 @@ struct Cli {
     /// Antigravity IDE data dir (default ~/.gemini/antigravity).
     #[arg(long, global = true)]
     agy_ide_dir: Option<String>,
+    /// Pi agent directory.
+    #[arg(long, global = true)]
+    pi_home: Option<String>,
+    /// Oh My Pi agent directory.
+    #[arg(long, global = true)]
+    omp_home: Option<String>,
+    /// Qwen Code home.
+    #[arg(long, global = true)]
+    qwen_home: Option<String>,
+    /// OpenCode data directory.
+    #[arg(long, global = true)]
+    opencode_home: Option<String>,
     /// Qoder home (default QODER_CONFIG_DIR or ~/.qoder).
     #[arg(long, global = true)]
     qoder_home: Option<String>,
@@ -74,14 +89,42 @@ enum Command {
     Providers,
     /// List migratable sessions (all providers, or one).
     List {
-        #[arg(long)]
+        #[arg(long, visible_alias = "source")]
         provider: Option<String>,
+        /// Include only sessions based in the current directory.
+        #[arg(long)]
+        here: bool,
+        /// Print one session per line as JSON.
+        #[arg(long)]
+        jsonl: bool,
         /// Search title, id, provider and working directory.
         #[arg(long, short)]
         query: Option<String>,
         /// Show at most this many sessions (newest first).
-        #[arg(long)]
+        #[arg(long, short = 'n')]
         limit: Option<usize>,
+    },
+    /// Inspect one session as a handoff without migrating it.
+    #[command(visible_alias = "handoff")]
+    Inspect {
+        /// Session id, id prefix or unique title substring.
+        #[arg(required_unless_present = "recent", conflicts_with = "recent")]
+        query: Option<String>,
+        /// Source provider to search.
+        #[arg(long, visible_alias = "source")]
+        from: String,
+        /// Select by recency within the filtered sessions (1 is newest).
+        #[arg(long, value_name = "N")]
+        recent: Option<NonZeroUsize>,
+        /// Include only sessions based in the current directory.
+        #[arg(long)]
+        here: bool,
+        /// Level of detail to include.
+        #[arg(long, default_value = "standard", value_parser = ["minimal", "standard", "verbose", "full"])]
+        preset: String,
+        /// Save Markdown to a new file.
+        #[arg(long)]
+        write_md: Option<PathBuf>,
     },
     /// Export a portable session file for import on another machine.
     Export {
@@ -160,6 +203,36 @@ enum Command {
     },
 }
 
+// Compare recorded paths lexically. Session folders can be offline, and following
+// links would also match sessions opened under a different path.
+fn directory_key(path: &str, windows: bool) -> String {
+    if !windows {
+        return path.trim_end_matches('/').to_owned();
+    }
+    let normalized = path.replace('\\', "/").to_lowercase();
+    let path = normalized.trim_end_matches('/');
+    if let Some(share) = path.strip_prefix("//?/unc/") {
+        format!("//{share}")
+    } else {
+        path.strip_prefix("//?/").unwrap_or(path).to_owned()
+    }
+}
+
+fn restrict_to_here(sessions: &mut Vec<SessionRef>) -> anyhow::Result<()> {
+    let cwd = std::env::current_dir()?;
+    let path = cwd
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("current directory is not valid UTF-8"))?;
+    let key = directory_key(path, cfg!(windows));
+    sessions.retain(|session| {
+        session
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| !cwd.is_empty() && directory_key(cwd, cfg!(windows)) == key)
+    });
+    Ok(())
+}
+
 fn print_sessions(references: &[SessionRef]) {
     for reference in references {
         let date = reference
@@ -186,6 +259,9 @@ fn print_sessions(references: &[SessionRef]) {
 fn start_tui(homes: providers::Homes, provider: Option<String>) -> anyhow::Result<()> {
     #[cfg(feature = "tui")]
     {
+        let provider = provider
+            .map(|name| providers::info(&name).map(|info| info.name.to_owned()))
+            .transpose()?;
         crate::tui::run(homes, provider)
     }
     #[cfg(not(feature = "tui"))]
@@ -197,8 +273,18 @@ fn start_tui(homes: providers::Homes, provider: Option<String>) -> anyhow::Resul
     }
 }
 
+// Global flags passed before a subcommand reach it after clap has checked conflicts.
+fn validate_output(cli: &Cli) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !(cli.json && matches!(cli.command, Some(Command::List { jsonl: true, .. }))),
+        "choose either --json or --jsonl"
+    );
+    Ok(())
+}
+
 pub fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    validate_output(&cli)?;
     let homes = providers::Homes {
         dsh: cli.dsh_home.as_ref().map(PathBuf::from),
         codex: cli.codex_home.as_ref().map(PathBuf::from),
@@ -207,6 +293,10 @@ pub fn run() -> anyhow::Result<()> {
         agy: cli.agy_dir.as_ref().map(PathBuf::from),
         agy_ide: cli.agy_ide_dir.as_ref().map(PathBuf::from),
         export: cli.export.as_ref().map(PathBuf::from),
+        pi: cli.pi_home.as_ref().map(PathBuf::from),
+        omp: cli.omp_home.as_ref().map(PathBuf::from),
+        qwen: cli.qwen_home.as_ref().map(PathBuf::from),
+        opencode: cli.opencode_home.as_ref().map(PathBuf::from),
         qoder: cli.qoder_home.as_ref().map(PathBuf::from),
         qoder_ide_db: cli.qoder_ide_db.as_ref().map(PathBuf::from),
     };
@@ -273,6 +363,8 @@ pub fn run() -> anyhow::Result<()> {
             provider,
             query,
             limit,
+            here,
+            jsonl,
         } => {
             let provider = match provider {
                 None if homes.export.is_some() => {
@@ -294,6 +386,9 @@ pub fn run() -> anyhow::Result<()> {
             } else {
                 crate::app::discover(&homes)
             };
+            if here {
+                restrict_to_here(&mut catalog.sessions)?;
+            }
             if let Some(query) = query {
                 catalog
                     .sessions
@@ -305,17 +400,45 @@ pub fn run() -> anyhow::Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&catalog)?);
             } else {
-                print_sessions(&catalog.sessions);
+                if jsonl {
+                    for session in &catalog.sessions {
+                        println!("{}", serde_json::to_string(session)?);
+                    }
+                } else {
+                    print_sessions(&catalog.sessions);
+                }
                 for status in catalog.providers {
                     if let Some(problem) = status.problem {
                         eprintln!("{}: {problem}", status.info.name);
                     }
                 }
-                if catalog.sessions.is_empty() {
+                if !jsonl && catalog.sessions.is_empty() {
                     println!("No matching sessions. Run harness-bridge doctor to check source locations.");
                 }
             }
             Ok(())
+        }
+        Command::Inspect {
+            from,
+            query,
+            recent,
+            here,
+            preset,
+            write_md,
+        } => {
+            let mut sessions = crate::app::discover_provider(&from, &homes)?;
+            if here {
+                restrict_to_here(&mut sessions)?;
+            }
+            let reference = if let Some(n) = recent {
+                sessions.get(n.get() - 1).cloned().ok_or_else(|| {
+                    anyhow::anyhow!("--recent {n} is out of range ({} sessions)", sessions.len())
+                })?
+            } else {
+                crate::app::resolve(&sessions, query.as_deref().unwrap_or_default())?
+            };
+            let session = providers::provider_named(&from, &homes)?.read(&reference)?;
+            handoff::run(&session, &preset, write_md.as_deref(), cli.json)
         }
         Command::Export {
             query,
@@ -443,5 +566,59 @@ pub fn run() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&outcome)?);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_filter_distinguishes_projects_and_handles_windows_prefixes() {
+        let windows = |path| directory_key(path, true);
+        assert_eq!(windows(r"\\?\C:\Work\Repo\"), windows("c:/work/repo"));
+        assert_eq!(
+            windows(r"\\?\UNC\SERVER\Share\Project"),
+            windows("//server/share/project/")
+        );
+        assert_ne!(windows("c:/repo"), windows("c:/repo/sub"));
+        assert_ne!(windows("c:/repo"), windows("c:/repo-copy"));
+        assert_ne!(directory_key("/A", false), directory_key("/a", false));
+        assert_ne!(directory_key(r"/a\b", false), directory_key("/a/b", false));
+    }
+
+    #[test]
+    fn inspect_requires_one_explicit_selector() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["hb", "handoff", "--source", "pi"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        for args in [
+            &[][..],
+            &["--recent", "0"],
+            &["id", "--recent", "2"],
+            &["id", "--preset", "bad"],
+        ] {
+            assert!(parse(args).is_err());
+        }
+        assert!(parse(&["id"]).is_ok());
+        assert!(parse(&["--recent", "1", "--here"]).is_ok());
+    }
+
+    #[test]
+    fn list_json_lines_and_catalog_are_exclusive() {
+        for args in [
+            ["hb", "list", "--jsonl", "--json"],
+            ["hb", "--json", "list", "--jsonl"],
+        ] {
+            assert!(validate_output(&Cli::try_parse_from(args).unwrap()).is_err());
+        }
+        assert!(Cli::try_parse_from([
+            "hb", "list", "--source", "pi", "--jsonl", "-n", "1", "--here"
+        ])
+        .is_ok());
     }
 }

@@ -1,0 +1,4 @@
+{"type": "user", "uuid": "u", "parentUuid": null, "sessionId": "seed", "timestamp": "2026-02-01T10:01:00Z", "cwd": ".", "message": {"role": "user", "content": [{"type": "text", "text": "Read café.txt"}]}}
+{"type": "assistant", "uuid": "t", "parentUuid": "u", "sessionId": "seed", "timestamp": "2026-02-01T10:01:01Z", "cwd": ".", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "call1", "name": "Read", "input": {"path": "café.txt"}}]}}
+{"type": "user", "uuid": "r", "parentUuid": "t", "sessionId": "seed", "timestamp": "2026-02-01T10:01:02Z", "cwd": ".", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call1", "content": "hello"}]}}
+{"type": "assistant", "uuid": "a", "parentUuid": "r", "sessionId": "seed", "timestamp": "2026-02-01T10:01:03Z", "cwd": ".", "message": {"role": "assistant", "content": [{"type": "text", "text": "It says hello."}]}}

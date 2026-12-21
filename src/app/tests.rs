@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn opencode_preview_tracks_database_wal_and_archive() {
+    let outcome = WriteOutcome {
+        provider: "opencode".into(),
+        location: "store#1/opencode.db#ses_one".into(),
+        native_id: "ses_one".into(),
+        extra: json!({"archive":"archive.json"}),
+    };
+    assert_eq!(
+        destination_paths(&outcome),
+        [
+            "store#1/opencode.db",
+            "store#1/opencode.db-wal",
+            "archive.json"
+        ]
+    );
+}
+
 fn fixture(root: &Path) -> (Homes, SessionRef) {
     let claude = root.join("claude");
     let project = claude.join("projects/demo");

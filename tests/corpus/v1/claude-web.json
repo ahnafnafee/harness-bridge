@@ -1,0 +1,22 @@
+[
+  {
+    "uuid": "chat",
+    "name": "demo",
+    "created_at": "2026-02-01T10:01:00Z",
+    "updated_at": "2026-02-01T10:01:00Z",
+    "chat_messages": [
+      {
+        "uuid": "u",
+        "sender": "human",
+        "text": "Read café.txt",
+        "created_at": "2026-02-01T10:01:00Z"
+      },
+      {
+        "uuid": "a",
+        "sender": "assistant",
+        "text": "It says hello.",
+        "created_at": "2026-02-01T10:01:00Z"
+      }
+    ]
+  }
+]

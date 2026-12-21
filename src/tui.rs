@@ -629,7 +629,11 @@ impl Workbench {
                 Color::Reset
             }),
         ));
+        let mut selected_row = sources.len() - 1;
         for status in &self.catalog.providers {
+            if self.provider.as_deref() == Some(status.info.name) {
+                selected_row = sources.len();
+            }
             sources.push(Line::styled(
                 format!(
                     "{} {:<11} {}",
@@ -655,7 +659,12 @@ impl Workbench {
         sources.push(Line::raw(""));
         sources.push(Line::raw("— unavailable"));
         frame.render_widget(
-            Paragraph::new(sources).block(Block::default().borders(Borders::RIGHT)),
+            Paragraph::new(sources)
+                .scroll((
+                    (selected_row as u16 + 1).saturating_sub(columns[0].height),
+                    0,
+                ))
+                .block(Block::default().borders(Borders::RIGHT)),
             columns[0],
         );
         let rows = Layout::vertical([
@@ -983,6 +992,25 @@ mod tests {
             let mut app = Workbench::new(Homes::default(), None);
             terminal.draw(|frame| app.draw(frame)).unwrap();
         }
+    }
+    #[test]
+    fn last_source_stays_visible_in_a_short_terminal() {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 18)).unwrap();
+        let last = providers::CATALOG.last().unwrap().name;
+        let mut app = Workbench::new(Homes::default(), Some(last.into()));
+        app.catalog.providers = providers::CATALOG
+            .iter()
+            .map(|&info| crate::app::ProviderStatus {
+                info,
+                sessions: 0,
+                problem: None,
+            })
+            .collect();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let selected: String = (0..21).map(|x| buffer[(x, 14)].symbol()).collect();
+        assert!(selected.starts_with(&format!("> {last}")));
     }
     #[test]
     fn write_key_cannot_write_without_a_prepared_plan() {

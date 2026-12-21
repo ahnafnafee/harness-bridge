@@ -2,7 +2,7 @@
 
 This guide covers export formats, conversion options, retained context and saved child sessions. For installation and the usual workflow, start with the [README](../README.md).
 
-For moving a session between computers, see the [portable format guide](portable-format.md). For terminal and browser controls and Qoder-specific behavior, see [interactive interfaces](interfaces.md).
+For moving a session between computers, see the [portable format guide](portable-format.md). For terminal and browser controls and provider-specific behavior, see [interactive interfaces](interfaces.md).
 
 ## Continue a web chat
 
@@ -47,7 +47,7 @@ Web chats can also be written to a portable file and imported on another machine
 
 | Option | Purpose |
 | :-- | :-- |
-| `--from`, `--to` | Source and destination: `dsh`, `codex`, `claude`, `zcode`, `agy`, `agy-ide`, or `qoder`; `qoder-ide`, `chatgpt`, `claude-web` and `gemini-web` as sources only. |
+| `--from`, `--to` | Use `dsh`, `codex`, `claude`, `zcode`, `agy`, `agy-ide`, `qoder`, `pi`, `omp`, `qwen` or `opencode` in either direction. Only `--from` accepts `qoder-ide`, `chatgpt`, `claude-web` and `gemini-web`. |
 | `--json` | Structured output for commands, including listings and provider diagnostics. |
 | `list --query`, `--limit` | Filter title, id, provider or folder and limit the newest-first results. |
 | `--export` | Web chat export for the web sources: the zip, its extracted folder, or the conversations file. `list --export` detects the app. |
@@ -62,6 +62,7 @@ Web chats can also be written to a portable file and imported on another machine
 | `--dsh-home`, `--codex-home`, `--claude-home` | Override a provider's home directory, including for isolated validation. |
 | `--zcode-db`, `--agy-dir`, `--agy-ide-dir` | Override ZCode's database, the Antigravity CLI data directory, or the Antigravity IDE data directory. |
 | `--qoder-home`, `--qoder-ide-db` | Override Qoder's home and read-only IDE/desktop database. |
+| `--pi-home`, `--omp-home`, `--qwen-home`, `--opencode-home` | Override the [native store directories](interfaces.md#pi-oh-my-pi-qwen-code-and-opencode). |
 
 Run `harness-bridge --help` or `harness-bridge migrate --help` for the full command reference.
 
@@ -79,6 +80,10 @@ Paths are relative to the user's home directory.
 | agy | `~/.gemini/antigravity-cli` |
 | Antigravity IDE and desktop app (`agy-ide`) | `~/.gemini/antigravity` |
 | Qoder CLI | `QODER_CONFIG_DIR` or `~/.qoder/projects/<project>/<id>.jsonl` |
+| Pi | `~/.pi/agent/sessions/` |
+| Oh My Pi | `~/.omp/agent/sessions/` |
+| Qwen Code | `~/.qwen/projects/<project>/chats/` |
+| OpenCode | `$XDG_DATA_HOME/opencode/opencode.db` or `~/.local/share/opencode/opencode.db` |
 | Qoder IDE | `~/.qoder/projects/<project>/transcript/<id>.jsonl`; desktop database override with `--qoder-ide-db`. |
 
 </details>
@@ -93,11 +98,21 @@ flowchart LR
     Writer --> Target["Target session store"]
 ```
 
-Every provider implements discovery, reading, writing, and child discovery. The shared [session model](../src/ir.rs) carries the archive and, when available, a separate set of events representing the source's current model context. The destination writer translates those records into native messages and tool items, then performs any registration its app needs. Claude and DSH writes add native context checkpoints; ZCode keeps archival messages visible in the transcript but hidden from the provider. agy and Antigravity IDE writes keep the retained turns as native user, planner and tool steps, and store the normalized archive separately in `brain/<id>/migration-archive.json`.
+Every provider implements discovery and reading. Support for writing and finding saved children varies by provider. The shared [session model](../src/ir.rs) carries the archive and, when available, a separate set of events representing the source's current model context. The destination writer translates those records into native messages and tool items, then performs any registration its app needs. Claude and DSH writes add native context checkpoints. ZCode keeps archival messages visible in the transcript but hidden from the provider. agy and Antigravity IDE writes keep the retained turns as native user, planner and tool steps, and store the normalized archive separately in `brain/<id>/migration-archive.json`.
 
 Codex writes also update `session_index.jsonl`, the `threads` table in `state_5.sqlite` when present, and `dsh-imports.json`. This lets the Desktop app find imported chats without relying on its initial rollout backfill.
 
 ZCode Desktop 3.17 keeps its sidebar in a separate task index. When that index exists next to the selected CLI store, the writer registers top-level imports under the directory's unique active project, or creates a project if none exists. Duplicate active projects with the same root require resolution in ZCode before importing. Refresh the ZCode window to reload its task list. An arbitrary `--zcode-db` copy does not use the real desktop index; to test desktop registration, copy both databases into the matching `cli/db/db.sqlite` and `v2/tasks-index.sqlite` layout under a temporary directory.
+
+## Review a conversion
+
+```sh
+harness-bridge migrate "<id-prefix>" --from qwen --to pi --dry-run --json
+```
+
+For each normalized migration or import, compare `extra.fidelity.archive` with `extra.fidelity.retained`. These count events by kind in the writer's inputs, including any family notes. A smaller retained count can mean the source already compacted the conversation. Check `extra.fidelity.known_changes` for the zero-based positions of retained events that undergo a known transformation. This list covers specific conversions and cannot certify lossless native playback.
+
+When pruning occurs, `extra.resume_context_policy.pruned_events` identifies the removed reasoning or shortened tool outputs by position **before** pruning. Positions start at zero and include the recovery notice if context was rebuilt. The input and output lengths count Unicode scalar values, including any truncation marker.
 
 ## Resuming in Codex
 
@@ -190,11 +205,11 @@ The desktop app copies the index of the CLI into its own database. harness-bridg
 
 Limits:
 
-- A conversation without a workspace has no folder. The Claude Code and Qoder targets then stop and ask for `--cwd`. Pass `--cwd` for the other targets too, so that the new session belongs to a project.
-- The Qoder target refuses a conversation that has a tool call without a result, which a cancelled turn leaves behind. The other targets keep the call, and DSH shows it as text.
+- A conversation without a workspace has no folder. Pass `--cwd` to associate it with a project. Claude Code, Qoder, Pi, Oh My Pi, Qwen Code and OpenCode require a destination folder.
+- A cancelled turn can leave an unanswered tool call. Qoder, Pi, Oh My Pi and Qwen Code reject such calls in the context they write. DSH shows the call as text.
 - Whether an app nests the imported children below their parent depends on that app.
 
-The verification read the stores of `agy` 1.5.26 and of desktop app 2.39.0. It converted five conversations with 14 children into each target in temporary stores. Each message, tool call, tool result, thought text and summary of a source was present in each destination that accepted the conversation. The real Codex app-server resumed the converted threads. A resume in the Claude Code, DSH, ZCode and Qoder apps was not tested.
+The verification read the stores of `agy` 1.5.26 and of desktop app 2.39.0. It converted five conversations with 14 children into the targets available at that time in temporary stores. Each message, tool call, tool result, thought text and summary of a source was present in each destination that accepted the conversation. The real Codex app-server resumed the converted threads. A resume in the Claude Code, DSH, ZCode and Qoder apps was not tested.
 
 ## Child sessions
 
@@ -209,6 +224,9 @@ The full child-id map is kept in the parent's preserved transcript, alongside na
 | DSH | Native `parentSession` header. |
 | ZCode | Native `parent_id` when available; migration entry fallback on older schemas. |
 | agy, agy-ide | `parent_conversation_id` and `conversation_parents` in the native index, plus the portable link in the migration archive. The child is a separate conversation. Whether an app nests it below its parent was not verified. |
+| Pi and Oh My Pi | A translated parent id and, when available, the parent journal path in the session header. |
+| Qwen Code | A translated parent id in the archive sidecar. Child discovery uses these saved links. |
+| OpenCode | Native `parent_id` in `session_v2`. |
 | Qoder CLI | Native subagent JSONL beneath the translated parent path; normalized links remain in the archive sidecar. |
 
 These are historical sessions. Importing them does not start agents or translate destination tool commands. Child discovery uses the native links that each store keeps. Whether children appear in an app's UI depends on that app.

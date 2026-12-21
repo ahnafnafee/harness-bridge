@@ -1,0 +1,49 @@
+[
+  {
+    "conversation_id": "chat",
+    "title": "demo",
+    "create_time": 1769940060,
+    "update_time": 1769940061,
+    "current_node": "a",
+    "mapping": {
+      "u": {
+        "id": "u",
+        "parent": null,
+        "children": [
+          "a"
+        ],
+        "message": {
+          "id": "u",
+          "author": {
+            "role": "user"
+          },
+          "create_time": 1769940060,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Read café.txt"
+            ]
+          }
+        }
+      },
+      "a": {
+        "id": "a",
+        "parent": "u",
+        "children": [],
+        "message": {
+          "id": "a",
+          "author": {
+            "role": "assistant"
+          },
+          "create_time": 1769940061,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "It says hello."
+            ]
+          }
+        }
+      }
+    }
+  }
+]

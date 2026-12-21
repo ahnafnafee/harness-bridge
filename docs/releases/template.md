@@ -1,6 +1,6 @@
 ## harness-bridge __VERSION__
 
-Browse, preview and migrate coding sessions between Codex, Claude Code, Qoder CLI, DeepSeek Harness, ZCode and Antigravity. Includes a terminal workbench and a local GPUI Kit browser interface.
+Browse, preview and migrate coding sessions between Codex, Claude Code, Pi, Oh My Pi, Qwen Code, OpenCode, Qoder CLI, DeepSeek Harness, ZCode and Antigravity. Includes a terminal workbench and a local GPUI Kit browser interface.
 
 ### Downloads
 
@@ -30,6 +30,7 @@ SHA-256 checksums are attached in `sha256sums.txt`. Compare the entry for your a
 
 - Packaged binaries are checked against isolated fixtures on all three platforms. Real native stores and browser behavior are primarily validated on Windows.
 - Qoder IDE and web chat exports are read-only sources. Qoder CLI imports do not populate the IDE sidebar.
+- OpenCode requires an initialized v2 database with a registered project. Use `--dry-run` to review conversion details before writing.
 - Antigravity writes support text turns; tool activity remains in the normalized archive. Portable files reference attachments but do not embed them.
 - Sources stay intact. Reimports can replace later destination turns, so preserve that destination copy before repeating a transfer.
 - Migration guidance, interface controls, third-party licenses and the development guide are included in each archive.

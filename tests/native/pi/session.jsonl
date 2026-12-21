@@ -1,0 +1,5 @@
+{"type":"session","version":3,"id":"01a29901-80e9-7709-b5bc-0c46abb89acd","timestamp":"2026-12-21T14:29:02.314Z","cwd":"/project"}
+{"type":"model_change","id":"2a07f598","parentId":null,"timestamp":"2026-12-21T14:29:02.798Z","provider":"loopback","modelId":"probe"}
+{"type":"thinking_level_change","id":"b8c5cfa8","parentId":"2a07f598","timestamp":"2026-12-21T14:29:02.798Z","thinkingLevel":"off"}
+{"type":"message","id":"35f50063","parentId":"b8c5cfa8","timestamp":"2026-12-21T14:29:02.832Z","message":{"role":"user","content":[{"type":"text","text":"probe-user-01"}],"timestamp":1797863342830}}
+{"type":"message","id":"301470f2","parentId":"35f50063","timestamp":"2026-12-21T14:29:03.953Z","message":{"role":"assistant","content":[{"type":"text","text":"probe-reply-01"}],"api":"openai-completions","provider":"loopback","model":"probe","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1797863343912,"responseId":"probe"}}

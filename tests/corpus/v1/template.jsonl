@@ -1,0 +1,2 @@
+{"type":"session_meta","payload":{"originator":"Codex Desktop","thread_source":"user","base_instructions":{"text":"base"}}}
+{"type":"turn_context","payload":{"model":"test","cwd":"test","approval_policy":"never","sandbox_policy":{"type":"read-only"},"effort":"low","summary":"auto"}}

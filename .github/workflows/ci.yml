@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/**']
   pull_request:
 
 env:
@@ -10,7 +10,11 @@ env:
 
 jobs:
   build-and-test:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -25,4 +29,45 @@ jobs:
         run: cargo test --locked --all-features --verbose
 
       - name: Test GPUI library model
+        if: runner.os == 'Windows'
         run: cargo +stable test --locked --manifest-path ui/Cargo.toml
+
+      - name: Test native version checks
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s scripts -p test_check_native_versions.py
+
+  native-resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - client: pi
+            package: '@mariozechner/pi-coding-agent'
+            version: '0.73.1'
+          - client: qwen
+            package: '@qwen-code/qwen-code'
+            version: '0.21.13'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: cargo build --locked
+      - name: Install pinned client
+        run: |
+          python3 scripts/check_native_versions.py --${{ matrix.client }} "${{ matrix.version }}" --strict
+          npm install --prefix "$RUNNER_TEMP/client" --ignore-scripts --no-audit --no-fund "${{ matrix.package }}@${{ matrix.version }}"
+      - name: Check Pi retained context and native append against loopback
+        if: matrix.client == 'pi'
+        run: |
+          python3 scripts/verify_pi_resume.py --bridge target/debug/harness-bridge \
+            --pi "$RUNNER_TEMP/client/node_modules/${{ matrix.package }}/dist/cli.js"
+      - name: Check Qwen retained context and native append against loopback
+        if: matrix.client == 'qwen'
+        run: |
+          python3 scripts/verify_qwen_resume.py --bridge target/debug/harness-bridge \
+            --node "$(command -v node)" --entry "$RUNNER_TEMP/client/node_modules/${{ matrix.package }}/cli-entry.js"

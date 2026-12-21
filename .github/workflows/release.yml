@@ -59,16 +59,14 @@ jobs:
           fi
           echo "VERSION=$package_version" >> "$GITHUB_ENV"
 
-      - name: Ensure release notes for the version under verification
+      - name: Include release notes in the package
         shell: bash
         run: |
           set -euo pipefail
           notes="docs/releases/v${VERSION#v}.md"
-          if [[ ! -f "$notes" ]]; then
-            # A dispatched verification can run before the release notes are
-            # committed; the package check still needs a notes file.
-            echo "No committed release notes for ${VERSION}; verifying with a placeholder." >&2
-            printf '# %s\n' "${VERSION}" > "$notes"
+          if [[ ! -s "$notes" ]]; then
+            printf '# harness-bridge %s\n\n[Release notes and checksums](%s/%s/releases/tag/%s)\n' \
+              "$VERSION" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$VERSION" > "$notes"
           fi
 
       - name: Test
@@ -124,8 +122,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: prepare release draft
+    name: publish verified packages
     if: startsWith(github.ref, 'refs/tags/')
+    concurrency: publish-${{ github.ref }}
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -146,20 +145,45 @@ jobs:
           rm dist/checksums-*.txt
           release_template=$(cat docs/releases/template.md)
           printf '%s\n\n' "${release_template//__VERSION__/$VERSION}" > NOTES.md
-          if [[ -f "docs/releases/$VERSION.md" ]]; then
+          if [[ -s "docs/releases/$VERSION.md" ]]; then
             cat "docs/releases/$VERSION.md" >> NOTES.md
             echo >> NOTES.md
+          else
+            printf '[Commit history through %s](%s/%s/commits/%s)\n' \
+              "$VERSION" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$VERSION" >> NOTES.md
           fi
 
-      - name: Prepare GitHub release draft
+      - name: Check for a published release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -s --arg tag "$VERSION" 'any(.[][]; .tag_name == $tag and .draft == false)')
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
+      - name: Stage verified assets before publication
+        if: steps.existing.outputs.published != 'true'
         uses: softprops/action-gh-release@v2
         with:
           body_path: NOTES.md
           draft: true
-          make_latest: 'false'
           fail_on_unmatched_files: true
           generate_release_notes: true
           files: |
             dist/harness-bridge-*.zip
             dist/harness-bridge-*.tar.gz
             sha256sums.txt
+
+      - name: Publish once every asset is attached
+        if: steps.existing.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "$VERSION" --json assets --jq '.assets[].name' | sort > uploaded.txt
+          { awk '{print $2}' sha256sums.txt; echo sha256sums.txt; } | sort > expected.txt
+          diff -u expected.txt uploaded.txt
+          gh release edit "$VERSION" --draft=false
+          gh release view "$VERSION" --json isDraft,publishedAt,url | jq -er 'select(.isDraft == false and .publishedAt != null) | .url'

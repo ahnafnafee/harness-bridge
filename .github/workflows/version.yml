@@ -31,14 +31,12 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-          # A release is tagged once its notes exist: the bump commit itself when
-          # the notes are already committed, otherwise the push that adds them.
+          # Tag the bumped version, or catch up an untagged package on main.
           # GitHub starts no workflow for a push that the token of this workflow
           # makes, so the tag does not run the Release workflow by itself. The
           # run that creates the tag starts that workflow for the tag.
           start_release() {
             local tag="v$1"
-            [[ -f "docs/releases/$tag.md" ]] || return 0
             if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null 2>&1; then
               local runs created
               runs=$(gh run list --workflow release.yml --branch "$tag" --json databaseId --jq length)
@@ -59,7 +57,9 @@ jobs:
             else
               git tag -a "$tag" -m "harness-bridge $tag"
               if ! git push origin "refs/tags/$tag"; then
-                echo "tag $tag raced with another run; that run starts the release."
+                # Only a concurrent tag creation is safe to ignore.
+                git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null || return 1
+                echo "Another run created $tag."
                 return 0
               fi
             fi

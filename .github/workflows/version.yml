@@ -38,9 +38,15 @@ jobs:
           start_release() {
             local tag="v$1"
             if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null 2>&1; then
-              local runs created
-              runs=$(gh run list --workflow release.yml --branch "$tag" --json databaseId --jq length)
-              if (( runs > 0 )); then
+              local state created
+              state=$(gh run list --workflow release.yml --branch "$tag" --limit 1 --json status,conclusion --jq '.[0] | .conclusion // .status // empty')
+              if [[ "$state" == failure || "$state" == cancelled || "$state" == timed_out ]]; then
+                # Use corrected automation from main without moving the source tag.
+                if ! gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then
+                  gh workflow run release.yml --ref main -f publish_tag="$tag"
+                fi
+                return 0
+              elif [[ -n "$state" ]]; then
                 echo "The Release workflow has a run for $tag."
                 return 0
               fi

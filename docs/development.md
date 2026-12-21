@@ -147,7 +147,7 @@ The App version workflow checks pushes and merges to `main` for changes to the a
 
 Every push to `main`, including a merge, also checks whether the resulting package version needs a release. App version creates the annotated tag and explicitly dispatches Release for that tag because pushes made with the workflow token do not trigger tag workflows. A later push can pick up an untagged version. Handwritten notes in `docs/releases/v<version>.md` are optional. Without them, the archive links to the GitHub release.
 
-Release publishes the tag after all three platform builds pass, the checksums verify and the draft contains exactly the expected downloads. A rerun skips an already public release. Retry failed tag runs from Actions. A manual Release run on a branch verifies the packages without publishing. Its optional version input must match the checked-out package.
+Release publishes the tag after all three platform builds pass, the checksums verify and the draft contains exactly the expected downloads. A rerun skips an already public release. A later push to main retries a failed tag build using the current workflow and the original tagged source. For manual recovery on main, supply the existing tag as `publish_tag`. Leave that field empty on a branch for verification only. Its optional version input must match the checked-out package.
 
 To verify a downloaded archive locally, use Python 3.12 or newer:
 

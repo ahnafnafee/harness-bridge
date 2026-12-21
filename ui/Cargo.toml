@@ -12,15 +12,9 @@ crate-type = ["cdylib", "rlib"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-[target.'cfg(target_family = "wasm")'.dependencies]
-gpui-kit = "=0.9.0"
+rune-layout = { git = "https://github.com/anomalyco/rune", rev = "17f3599fc31c8a31ad2cde8cc20824ce45840d9a", default-features = false }
+rune-motion = { git = "https://github.com/anomalyco/rune", rev = "17f3599fc31c8a31ad2cde8cc20824ce45840d9a", default-features = false }
 wasm-bindgen = "=0.2.127"
-wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "Storage", "Location", "History", "Request", "RequestInit", "Response", "Headers", "Navigator", "Clipboard"] }
-js-sys = "0.3"
-console_error_panic_hook = "0.1"
-console_log = "1"
-log = "0.4"
 
 [profile.release]
 opt-level = "s"

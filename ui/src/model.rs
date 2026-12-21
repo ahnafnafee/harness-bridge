@@ -1,5 +1,4 @@
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Deserialize;
 
 #[derive(Clone, Default, Deserialize)]
 pub struct Session {
@@ -30,38 +29,17 @@ impl Session {
 pub struct Provider {
     pub name: String,
     pub label: String,
-    pub writable: bool,
-    pub note: String,
-}
-
-#[derive(Clone, Default, Deserialize)]
-pub struct Source {
-    pub info: Provider,
-    pub sessions: usize,
-    pub problem: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 pub struct Catalog {
     pub sessions: Vec<Session>,
-    pub providers: Vec<Source>,
 }
 
 #[derive(Default, Deserialize)]
 pub struct CatalogReply {
     pub catalog: Catalog,
     pub providers: Vec<Provider>,
-    pub settings: Value,
-    pub version: String,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-pub struct Activity {
-    pub title: String,
-    pub from: String,
-    pub to: String,
-    pub location: String,
-    pub date: f64,
 }
 
 pub fn project(path: &str) -> &str {
@@ -83,11 +61,12 @@ pub fn filtered(
     query: &str,
     sort: &str,
     providers: &[Provider],
-) -> Vec<Session> {
+) -> Vec<u32> {
     let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut rows: Vec<_> = sessions
         .iter()
-        .filter(|s| {
+        .enumerate()
+        .filter(|(_, s)| {
             let label = providers
                 .iter()
                 .find(|p| p.name == s.provider)
@@ -106,9 +85,8 @@ pub fn filtered(
                 && folder.is_none_or(|f| f == s.cwd.as_deref().unwrap_or_default())
                 && terms.iter().all(|q| text.contains(q))
         })
-        .cloned()
         .collect();
-    rows.sort_by(|a, b| {
+    rows.sort_by(|(_, a), (_, b)| {
         let order = match sort {
             "Oldest first" => a.time().cmp(&b.time()),
             "Title A–Z" => a.title().to_lowercase().cmp(&b.title().to_lowercase()),
@@ -118,7 +96,7 @@ pub fn filtered(
             .then(a.provider.cmp(&b.provider))
             .then(a.id.cmp(&b.id))
     });
-    rows
+    rows.into_iter().map(|(idx, _)| idx as u32).collect()
 }
 
 #[cfg(test)]
@@ -153,9 +131,8 @@ mod tests {
                 "résumé code bridge",
                 "Newest first",
                 &providers
-            )[0]
-            .id,
-            "1"
+            ),
+            [0]
         );
         assert!(filtered(&rows, "qoder", Some("F:\\work\\bridge"), "", "", &providers).is_empty());
         assert_eq!(rows.len(), 2);
@@ -179,14 +156,11 @@ mod tests {
         assert_eq!(
             filtered(&rows, "", None, "", "Newest first", &[])
                 .iter()
-                .map(|s| s.id.as_str())
+                .map(|&i| rows[i as usize].id.as_str())
                 .collect::<Vec<_>>(),
             ["c", "a", "b"]
         );
-        assert_eq!(
-            filtered(&rows, "", None, "", "Oldest first", &[])[0].id,
-            "a"
-        );
+        assert_eq!(filtered(&rows, "", None, "", "Oldest first", &[])[0], 1);
     }
     #[test]
     fn project_names_support_both_platforms() {

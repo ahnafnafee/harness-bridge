@@ -28,9 +28,18 @@ jobs:
       - name: Test
         run: cargo test --locked --all-features --verbose
 
-      - name: Test GPUI library model
+      - name: Test Rune layout and motion
         if: runner.os == 'Windows'
         run: cargo +stable test --locked --manifest-path ui/Cargo.toml
+
+      - name: Verify embedded Web UI and transfers
+        if: runner.os == 'Linux'
+        run: |
+          python3 scripts/build_ui.py --check
+          for module in src/web/*.js src/web/rune/bridge.js; do
+            node --input-type=module --check < "$module"
+          done
+          python3 scripts/verify_workbench.py --bridge target/debug/harness-bridge
 
       - name: Test native version checks
         if: runner.os == 'Linux'

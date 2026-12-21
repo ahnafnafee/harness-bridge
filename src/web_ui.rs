@@ -20,15 +20,46 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 const MAX_BODY: u64 = 65_536;
 const PLAN_TTL: Duration = Duration::from_secs(600);
-const HTML: &str = include_str!("web/gpui.html");
+const HTML: &str = include_str!("web/index.html");
 const BOOT_JS: &str = include_str!("web/boot.js");
 const HOST_CSS: &str = include_str!("web/host.css");
-const GPUI_JS: &str = include_str!("web/gpui/harness_bridge_ui.js");
-const GPUI_WASM: &[u8] = include_bytes!("web/gpui/harness_bridge_ui_bg.wasm.gz");
+const FLOWS_JS: &str = include_str!("web/flows.js");
+const FLOWS_CSS: &str = include_str!("web/flows.css");
+const RUNE_JS: &str = include_str!("web/rune/bridge.js");
+const RUNE_WASM: &[u8] = include_bytes!("web/rune/bridge_bg.wasm.gz");
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const WINDOWS_ICON: &[u8] = include_bytes!("../assets/icon.ico");
-const SANS_FONT: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans.woff2");
-const MONO_FONT: &[u8] = include_bytes!("../assets/fonts/ibm-plex-mono.woff2");
+const SANS_FONT: &[u8] = include_bytes!("../assets/fonts/GoogleSans.woff2");
+
+// Match the complete request path against embedded assets, never the filesystem.
+fn provider_icon(path: &str) -> Option<&'static [u8]> {
+    macro_rules! icons {
+        ($($name:literal),+ $(,)?) => {
+            match path {
+                $(concat!("/providers/", $name, ".png") =>
+                    Some(include_bytes!(concat!("../assets/providers/", $name, ".png"))),)+
+                _ => None,
+            }
+        };
+    }
+    icons!(
+        "dsh",
+        "codex",
+        "claude",
+        "zcode",
+        "agy",
+        "agy-ide",
+        "pi",
+        "omp",
+        "qwen",
+        "opencode",
+        "qoder",
+        "qoder-ide",
+        "chatgpt",
+        "claude-web",
+        "gemini-web",
+    )
+}
 
 fn random_id() -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
@@ -188,7 +219,7 @@ fn respond_encoded(
     for (name,value) in [
         ("Content-Type",content_type),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),
         ("Referrer-Policy","no-referrer"),("Cross-Origin-Resource-Policy","same-origin"),
-        ("Content-Security-Policy","default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        ("Content-Security-Policy","default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     ] {response.add_header(Header::from_bytes(name,value).expect("static response header"));}
     if gzip {
         response.add_header(
@@ -260,17 +291,21 @@ pub fn serve(homes: Homes, port: u16, open: bool) -> anyhow::Result<()> {
                 "/" => respond(request, 200, "text/html; charset=utf-8", HTML),
                 "/boot.js" => respond(request, 200, "text/javascript; charset=utf-8", BOOT_JS),
                 "/host.css" => respond(request, 200, "text/css; charset=utf-8", HOST_CSS),
-                "/gpui/harness_bridge_ui.js" => {
-                    respond(request, 200, "text/javascript; charset=utf-8", GPUI_JS)
+                "/flows.js" => respond(request, 200, "text/javascript; charset=utf-8", FLOWS_JS),
+                "/flows.css" => respond(request, 200, "text/css; charset=utf-8", FLOWS_CSS),
+                "/rune/bridge.js" => {
+                    respond(request, 200, "text/javascript; charset=utf-8", RUNE_JS)
                 }
-                "/gpui/harness_bridge_ui_bg.wasm" => {
-                    respond_encoded(request, 200, "application/wasm", GPUI_WASM, true)
+                "/rune/bridge_bg.wasm" => {
+                    respond_encoded(request, 200, "application/wasm", RUNE_WASM, true)
                 }
                 "/icon.png" => respond(request, 200, "image/png", ICON),
                 "/favicon.ico" => respond(request, 200, "image/x-icon", WINDOWS_ICON),
-                "/fonts/ibm-plex-sans.woff2" => respond(request, 200, "font/woff2", SANS_FONT),
-                "/fonts/ibm-plex-mono.woff2" => respond(request, 200, "font/woff2", MONO_FONT),
-                _ => respond(request, 404, "text/plain", "Not found"),
+                "/fonts/GoogleSans.woff2" => respond(request, 200, "font/woff2", SANS_FONT),
+                path => match provider_icon(path) {
+                    Some(icon) => respond(request, 200, "image/png", icon),
+                    None => respond(request, 404, "text/plain", "Not found"),
+                },
             }
         } else {
             respond(request, 405, "text/plain", "Method not allowed");
@@ -305,8 +340,23 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
-    fn bundled_gpui_matches_sources_and_generated_assets() {
-        let manifest: Value = serde_json::from_str(include_str!("web/gpui/build.json")).unwrap();
+    fn every_provider_has_a_local_icon() {
+        for provider in crate::providers::CATALOG {
+            let path = format!("/providers/{}.png", provider.name);
+            assert!(
+                provider_icon(&path)
+                    .unwrap()
+                    .starts_with(b"\x89PNG\r\n\x1a\n"),
+                "{path}"
+            );
+        }
+        assert!(provider_icon("/providers/../icon.png").is_none());
+        assert!(provider_icon("/providers/unknown.png").is_none());
+    }
+
+    #[test]
+    fn bundled_rune_matches_sources_and_generated_assets() {
+        let manifest: Value = serde_json::from_str(include_str!("web/rune/build.json")).unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for (path, expected) in manifest["sources"].as_object().unwrap() {
             let bytes = std::fs::read(root.join(path)).unwrap();
@@ -321,20 +371,19 @@ mod tests {
             assert_eq!(
                 format!("{:x}", Sha256::digest(bytes)),
                 expected.as_str().unwrap(),
-                "rebuild the GPUI frontend after changing {path}"
+                "rebuild the Rune frontend after changing {path}"
             );
         }
         for (name, bytes) in [
-            ("harness_bridge_ui.js", GPUI_JS.as_bytes()),
-            ("harness_bridge_ui_bg.wasm.gz", GPUI_WASM),
+            ("bridge.js", RUNE_JS.as_bytes()),
+            ("bridge_bg.wasm.gz", RUNE_WASM),
         ] {
             assert_eq!(
                 format!("{:x}", Sha256::digest(bytes)),
                 manifest["assets"][name].as_str().unwrap(),
-                "GPUI asset checksum mismatch: {name}"
+                "Rune asset checksum mismatch: {name}"
             );
         }
-        assert_eq!(manifest["gpui_kit"], "0.9.0");
     }
 
     #[test]

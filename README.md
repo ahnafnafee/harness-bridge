@@ -35,11 +35,13 @@ Search for a session in the terminal. Press **Enter** to choose a destination an
 
 ### Local browser UI
 
-Run `harness-bridge ui --open` and keep the process running. The interface runs on `127.0.0.1` with bundled assets. Keep the printed URL private because it includes an access key. [Interface guide](docs/interfaces.md#local-browser-interface)
+Run `harness-bridge ui --open` and keep the process running. Press **/** to search, filter by provider or project, then select a session to review its conversation and preview a transfer.
+
+The Material 3 Expressive interface uses Google Sans and provider logos. Rune handles layout and motion through WebAssembly. The executable serves all assets on `127.0.0.1`. Keep the printed URL private because it includes an access key. [Interface guide](docs/interfaces.md#local-browser-interface)
 
 ### Downloads
 
-The latest published build, [v0.5.1][release], includes both interfaces and predates the four new providers and handoff commands. Extract the archive and put the executable on your `PATH`.
+The latest published build, [v0.5.1][release], includes both interfaces and predates the browser redesign, four new providers and handoff commands. Extract the archive and put the executable on your `PATH`.
 
 [Windows x64 ZIP][windows] · [Linux x64 tar.gz][linux] · [macOS Apple Silicon tar.gz][macos] · [SHA-256 checksums][checksums]
 

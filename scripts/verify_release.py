@@ -62,9 +62,10 @@ def verify_archive(archive, version, checksums, smoke=False):
         root = destination / directory
         required = [executable, "README.md", "LICENSE", "AGENTS.md", "docs/interfaces.md",
                     "docs/migration-guide.md", f"docs/releases/v{version}.md", "assets/icon.png", "assets/icon.ico",
-                    "assets/fonts/ibm-plex-sans.woff2", "assets/fonts/ibm-plex-mono.woff2",
-                    "assets/fonts/OFL.txt", "assets/licenses/GPUI-Kit-Apache-2.0.txt",
-                    "assets/licenses/Lucide-ISC.txt", "assets/licenses/README.md"]
+                    "assets/fonts/GoogleSans.woff2", "assets/fonts/GoogleSans-OFL.txt",
+                    "assets/providers/README.md", "assets/providers/LICENSE-lobehub.txt",
+                    "assets/licenses/Rune.txt",
+                    "assets/licenses/README.md"]
         for name in required:
             assert (root / name).is_file(), f"missing package file: {name}"
         binary = root / executable

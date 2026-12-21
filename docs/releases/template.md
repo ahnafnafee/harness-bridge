@@ -1,6 +1,6 @@
 ## harness-bridge __VERSION__
 
-Browse, preview and migrate coding sessions between Codex, Claude Code, Pi, Oh My Pi, Qwen Code, OpenCode, Qoder CLI, DeepSeek Harness, ZCode and Antigravity. Includes a terminal workbench and a local GPUI Kit browser interface.
+Browse, preview and migrate coding sessions between Codex, Claude Code, Pi, Oh My Pi, Qwen Code, OpenCode, Qoder CLI, DeepSeek Harness, ZCode and Antigravity. Use the terminal workbench or open the local browser interface with Google Sans and provider logos.
 
 ### Downloads
 

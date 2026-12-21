@@ -1,2 +1,2 @@
-src/web/gpui/*.js text eol=lf
-src/web/gpui/*.gz -text
+src/web/rune/*.js text eol=lf
+src/web/rune/*.gz -text

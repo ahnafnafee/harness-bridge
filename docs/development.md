@@ -10,7 +10,7 @@
 | `src/lib.rs`, `src/app.rs` | Shared application operations, provider catalog, session inspection and immutable preview/confirmation plans. |
 | `src/tui.rs` | Optional terminal workbench, Unicode text entry, background operations and terminal restoration. |
 | `src/web_ui.rs`, `src/web/` | Optional loopback browser server and embedded interface. |
-| `ui/` | GPUI Kit Rust frontend, compiled separately to WebAssembly. |
+| `ui/` | Rust session index, layout and motion code compiled separately to WebAssembly. |
 | `src/cli.rs` | Command parsing, query resolution, and migration orchestration. |
 | `src/family.rs` | Family discovery, translated parent ids, whole-family conversion preflight and writes. |
 | `src/portable.rs` | Versioned portable JSON, checksums, family validation, and a file-backed import source. |
@@ -67,12 +67,19 @@ cargo test --locked --all-features
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo check --locked --no-default-features
 cargo check --locked --no-default-features --features web-ui
-node --check src/web/boot.js
+node --input-type=module --check < src/web/boot.js
+node --input-type=module --check < src/web/flows.js
 cargo +stable test --locked --manifest-path ui/Cargo.toml
 python scripts/build_ui.py --check
 ```
 
-`tui` is enabled by default; `web-ui` embeds the GPUI Kit browser bundle and adds a small local HTTP server. The graphical interface is Rust code under `ui/src`, with only startup and failure handling in JavaScript. Its model tests cover source/project filtering, Unicode search, deterministic sorting and session identity. IBM Plex fonts and selected GPUI component icons are embedded, so the application makes no external asset requests. Licenses are preserved under `assets/`. Inspection responses include structured role/text excerpts alongside the plain excerpt used by the terminal. The conversion library requires neither interface.
+`tui` is enabled by default. The optional `web-ui` feature embeds a local HTTP server and the browser application. The conversion library requires neither interface.
+
+### Browser architecture
+
+The browser renders native HTML controls. In `src/web/`, `index.html` and `host.css` define the Material 3 Expressive shell, `boot.js` manages the library, and `flows.js` and `flows.css` handle transfer dialogs and forms. The executable serves Google Sans and provider logos locally. See the [asset inventory](../assets/README.md) and [component notices](../assets/licenses/README.md).
+
+The separate Rust crate in `ui/` indexes sessions and filters and sorts the library. It uses `rune-layout` to size the navigation, library and details panes and `rune-motion` to sample a spring for transitions. The JavaScript bindings and compressed WebAssembly module live in `src/web/rune/`. Inspection responses include structured role and text excerpts alongside the plain excerpt used by the terminal.
 
 The checked-in JavaScript bindings and compressed WebAssembly module allow a stable Rust installation to build the browser feature. `build.json` records source and artifact checksums; the browser-feature Rust tests reject stale bundles. To rebuild after changing frontend Rust code, install the pinned toolchain and matching binding generator, then run:
 
@@ -82,7 +89,7 @@ cargo install wasm-bindgen-cli --version 0.2.127 --locked
 python scripts/build_ui.py
 ```
 
-The script also accepts `--wasm-bindgen <executable>`. GPUI Kit is pinned at 0.9.0 in a separate Cargo project, keeping its rendering dependencies and nightly requirement outside the conversion engine. The 8 MiB WebAssembly stack is configured in `ui/.cargo/config.toml`. The server sends the module with `application/wasm` and gzip encoding, and permits WebAssembly compilation in its content policy while retaining same-origin scripts and connections. GPUI's platform uses inline styles for its canvas and input mirror. Browser screen-reader integration and real phone IME behavior remain unverified; see [interfaces](interfaces.md).
+The script also accepts `--wasm-bindgen <executable>`. The server sends the module with `application/wasm` and gzip encoding. Its content policy permits WebAssembly compilation and limits scripts and connections to the same origin. See [browser requirements](interfaces.md#local-browser-interface).
 
 `app::TransferPlan` captures a portable source snapshot, preflights the whole family, records destination artifact stamps, and writes that snapshot only after confirmation. Browser plans are single-use and expire; source-location changes invalidate them. The server enforces loopback Host/Origin checks, per-run access keys on reads and writes, bounded JSON bodies, and restrictive asset policies. It does not expose a general file server.
 

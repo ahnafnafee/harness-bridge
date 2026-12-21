@@ -7,25 +7,23 @@ const { join } = require('node:path');
 
 process.chdir(join(__dirname, '../..'));
 const dir = '.github/assets/';
-for (const face of ['SemiBold', 'Regular']) {
-  if (!GlobalFonts.registerFromPath('assets/fonts/IBMPlexSans-' + face + '.ttf', face)) {
-    throw Error('Missing bundled IBM Plex Sans ' + face);
-  }
+if (!GlobalFonts.registerFromPath('assets/fonts/GoogleSans.woff2', 'BridgeSans')) {
+  throw Error('Missing bundled Google Sans');
 }
 
 const navy = '#122454', cobalt = '#193bd1', paper = '#f3f6ff', ice = '#c3d5ff', gold = '#ffbc3a';
 const scenes = [
   [paper, ice, navy, cobalt, 'Switch tools.', 'Keep your place.', 'Move a session from Claude Code to Codex.'],
-  [ice, cobalt, navy, cobalt, 'Find the right', 'conversation.', 'Search by title, project or session ID.'],
+  [ice, cobalt, navy, cobalt, 'Find the right', 'conversation.', 'Search by session, project or tool.'],
   [navy, cobalt, paper, gold, 'Preview', 'the move.', 'The original session stays intact.']
 ];
 const beat = 3.5;
 const ease = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 4);
 
-function label(ctx, value, x, y, size, max, color, face = 'SemiBold') {
+function label(ctx, value, x, y, size, max, color, weight = 700) {
   const setSize = n => {
-    ctx.font = n + 'px ' + face;
-    ctx.letterSpacing = -(face === 'SemiBold' ? .041 : .01) * n + 'px';
+    ctx.font = weight + ' ' + n + 'px BridgeSans';
+    ctx.letterSpacing = -(weight === 700 ? .025 : .01) * n + 'px';
   };
   setSize(size);
   const width = ctx.measureText(value).width;
@@ -85,22 +83,22 @@ function render(ctx, assets, scene, time, tall) {
   ctx.fillRect(0,0,w,h);
   span(ctx, center, mid + (tall ? 75 : 0), (tall ? 560 : 357)*(1-intro*.2), arc, time);
 
-
   const {workbench, transfer, mark} = assets;
   const rise = 110 * intro;
   // Frame the three panes separately so body copy stays readable on a phone.
   if (!scene) {
     const zoom = .965 + .035 * ease(time/2);
-    windowCrop(ctx, workbench, [1262, 102, 598, 1124],
+    windowCrop(ctx, workbench, [1000, 16, 424, 868],
       [center + (tall ? 233 : 162), mid + 18], (tall ? 478 : 327)*zoom, .075);
-    windowCrop(ctx, transfer, [322, 103, 936, 1046],
+    windowCrop(ctx, transfer, [248, 16, 736, 868],
       [center - (tall ? 154 : 124), mid + 26], (tall ? 604 : 444)*zoom, -.055);
   } else if (scene === 1) {
-    const zoom = ease((time-.42)/1.65);
-    windowCrop(ctx, transfer, [322, 103, 936, 747],
+    // Move from the search field to the active session while keeping its title in frame.
+    const zoom = ease((time-.7)/1.8);
+    windowCrop(ctx, transfer, [248+5*zoom, 16+154*zoom, 736-316*zoom, 555-273*zoom],
       [center, mid + rise + 45], (tall ? 872 : 626) + 72*zoom, .045*intro);
   } else {
-    windowCrop(ctx, transfer, [1262, 103, 598, 427],
+    windowCrop(ctx, transfer, [1000, 16, 424, 290],
       [center, mid + rise + 42], tall ? 904 : 661, -.05*intro);
   }
 
@@ -117,7 +115,7 @@ function render(ctx, assets, scene, time, tall) {
     label(ctx, value, left, y, tall ? 124 : 96, tall ? 975 : 713, n ? accent : ink);
   });
   ctx.globalAlpha = scene ? ease((time-.16)/.55) : 1;
-  label(ctx, sub, left, tall ? 588 : 577, tall ? 46 : 35, tall ? 957 : 705, ink, 'Regular');
+  label(ctx, sub, left, tall ? 588 : 577, tall ? 46 : 35, tall ? 957 : 705, ink, 500);
   if (scene === 2) {
     label(ctx, 'github.com/ahnafnafee/harness-bridge', left, tall ? 668 : 692,
       tall ? 42 : 33, tall ? 923 : 690, ice);

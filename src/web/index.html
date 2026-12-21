@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sessions · harness-bridge</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="preload" href="/fonts/GoogleSans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/host.css">
+  <link rel="stylesheet" href="/flows.css">
+  <script type="module" src="/boot.js"></script>
+</head>
+<body>
+  <div id="workspace">
+    <aside id="sidebar" aria-label="Navigation">
+      <div class="brand"><img src="/icon.png" alt="" width="36" height="36">harness-bridge
+        <button class="round" id="close-nav" aria-label="Close navigation" data-icon="close"></button>
+      </div>
+      <nav aria-label="Workspace">
+        <button data-icon="library" id="library" aria-current="page">Library</button>
+        <button data-icon="history" id="history">History</button>
+      </nav>
+      <nav id="sources" aria-label="Session sources"></nav>
+      <div class="utilities">
+        <button id="web" data-icon="globe">Web chat export</button>
+        <button id="settings" data-icon="settings">Source locations</button>
+      </div>
+    </aside>
+    <main id="library-view">
+      <header class="library-head">
+        <button class="round" id="menu" aria-label="Open navigation" aria-controls="sidebar" data-icon="menu"></button>
+        <h1 id="heading">Sessions</h1>
+        <button id="refresh" class="round" title="Refresh sessions" aria-label="Refresh sessions" data-icon="refresh"></button>
+        <button id="import" class="action" data-icon="import">Import</button>
+      </header>
+      <div id="notice" role="alert" hidden></div>
+      <div id="filters">
+        <div class="search-box" data-icon="search">
+          <input id="search" aria-label="Search sessions" aria-keyshortcuts="/" placeholder="Search sessions, projects or tools" type="search" autocomplete="off" spellcheck="false">
+          <kbd aria-hidden="true">/</kbd>
+          <button id="clear" class="round" aria-label="Clear search" data-icon="close" hidden></button>
+        </div>
+        <div class="selectors">
+          <label class="filter" data-icon="folder"><span>All projects</span><select id="project" aria-label="Project"></select></label>
+          <label class="filter" data-icon="sort"><span>Newest first</span><select id="sort" aria-label="Sort sessions">
+            <option>Newest first</option><option>Oldest first</option><option>Title A–Z</option>
+          </select></label>
+        </div>
+      </div>
+      <div id="results" aria-busy="true" tabindex="0" aria-label="Sessions" role="region">
+        <p class="placeholder" role="status">Finding your sessions…</p>
+      </div>
+      <footer id="pager">
+        <span id="count" role="status"></span>
+        <button id="previous" data-icon="left" class="round" aria-label="Previous page" hidden></button>
+        <button id="next" data-icon="right" class="round" aria-label="Next page" hidden></button>
+      </footer>
+    </main>
+    <div id="scrim" hidden></div>
+    <aside id="sheet" tabindex="-1" aria-labelledby="flow-title" hidden></aside>
+  </div>
+  <noscript>Enable JavaScript to open the local session library.</noscript>
+</body>
+</html>

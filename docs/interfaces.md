@@ -29,13 +29,17 @@ cargo install --locked --path . --features web-ui
 harness-bridge ui --open
 ```
 
-The browser interface is written in Rust using [GPUI Kit](https://gpui-kit.com/) and rendered through WebAssembly. It opens a full-width session library with source and project filters, search, and date/title sorting. Selecting a session opens its transfer inspector; the Conversation tab shows role-labeled excerpts and recorded context counts. The inspector becomes a full-screen panel on narrow windows. History keeps the last 50 completed transfers and exports for the current browser tab, including paths available to copy, and survives refreshes when session storage is available. Source-location settings and portable file operations remain available from the header.
+The browser opens **Sessions**. Select a provider by its name or logo, or choose a project from **All projects**. Press **/** to search titles, ids, providers and folders. Sort by newest, oldest or title. Use **Refresh** after another tool saves a session.
 
-The interface listens only on `127.0.0.1` and chooses an available port by default. Its compressed WebAssembly module, icon, fonts and component icons are bundled locally; normal installation does not require a separate frontend toolchain. The browser needs graphics support through WebGPU or WebGL2. Keep the process running while using it; Ctrl+C stops it. Omit `--open` to copy the printed local URL into a browser yourself. `--port` selects a fixed port.
+Select a session to inspect the conversation and configure a transfer. The details open alongside the library on wide screens and in a dialog on smaller screens. Press **Esc** to dismiss the dialog. The panel respects the system's reduced motion preference. **History** keeps up to 50 completed operations in the current tab and survives refreshes when session storage is available.
 
-GPUI Kit describes its browser target as a [component showcase](https://gpui-kit.com/docs/webassembly/). This application exercises it as a local interface, with Windows Chrome as the validated browser. Screen-reader integration, real phone keyboard/IME behavior and native desktop packaging have not been validated. The terminal and command interfaces remain available independently.
+Use a current browser with WebAssembly, JavaScript modules, native dialogs and `inert` support. The browser renders standard HTML controls. The executable includes the WebAssembly module, Google Sans and provider artwork. Installation requires no separate frontend build.
 
-Open the complete printed URL: it contains the per-run access key. Every conversation endpoint requires that key. Source locations entered in the interface apply only while that process is running; blank fields use default locations. Portable-file forms accept paths on the computer running the tool.
+The server listens only on `127.0.0.1` and chooses an available port by default. Use `--port` to select a fixed port. Omit `--open` to open the URL manually. Keep the process running while using the interface and press **Ctrl+C** to stop it.
+
+Open the complete printed URL and keep it private. It contains the per-run access key required by every conversation endpoint.
+
+Choose **Source locations** to change the library directories for this run. Blank fields use the defaults. Use **Web chat export** to browse a chat archive, or **Import** to open a portable session bundle. Enter paths on the computer running the tool.
 
 ## Preview and confirmation
 

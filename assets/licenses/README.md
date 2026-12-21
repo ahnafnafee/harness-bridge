@@ -1,5 +1,7 @@
 # Graphical interface notices
 
-The browser module uses [GPUI Kit 0.9.0](https://github.com/longbridge/gpui-kit/tree/v0.9.0) and its GPUI implementation under Apache-2.0. The license is retained in `GPUI-Kit-Apache-2.0.txt`. Selected icons from the pinned GPUI Kit assets package are distributed under the terms in `Lucide-ISC.txt`. IBM Plex fonts use the license in `../fonts/OFL.txt`.
+- [Google Sans](../fonts/GoogleSans.woff2) supplies the browser typography. [Font notice](../fonts/GoogleSans-OFL.txt)
+- [Provider artwork](../providers/README.md) identifies the session sources and destinations. [LobeHub notice](../providers/LICENSE-lobehub.txt)
+- [Rune](https://github.com/anomalyco/rune) supplies the `rune-layout` and `rune-motion` crates compiled into the browser's WebAssembly module. [Rune notice](Rune.txt)
 
-The frontend's Cargo lockfile records its dependencies. These licenses apply to their respective third-party components; the harness-bridge source remains MIT licensed.
+The [frontend lockfile](../../ui/Cargo.lock) records the dependency revisions. The harness-bridge source retains its [MIT license](../../LICENSE).

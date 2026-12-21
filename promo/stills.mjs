@@ -5,10 +5,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const assets = root + '.github/assets/'
-for (const weight of ['SemiBold', 'Regular']) {
-  if (!GlobalFonts.registerFromPath(root + 'assets/fonts/IBMPlexSans-' + weight + '.ttf', weight))
-    throw new Error('Missing IBM Plex Sans ' + weight)
-}
+if (!GlobalFonts.registerFromPath(root + 'assets/fonts/GoogleSans.woff2', 'Bridge Sans'))
+  throw new Error('Missing Google Sans')
 const logo = await loadImage(root + 'assets/icon.png')
 const library = await loadImage(assets + 'workbench.png')
 const transfer = await loadImage(assets + 'transfer.png')
@@ -20,8 +18,8 @@ function board(w, h, color) {
   g.imageSmoothingQuality = 'high'
   g.fillStyle = color
   g.fillRect(0, 0, w, h)
-  function label(text, x, y, size, color, align = 'left', font = 'SemiBold') {
-    g.font = size + 'px "' + font + '"'
+  function label(text, x, y, size, color, align = 'left', weight = 700) {
+    g.font = weight + ' ' + size + 'px "Bridge Sans"'
     g.fillStyle = color
     g.textAlign = align
     g.fillText(text, x, y)
@@ -73,29 +71,29 @@ function board(w, h, color) {
 }
 
 // Crops from the session list and the confirmation pane, in capture pixels.
-const list = [322, 103, 937, 1121]
-const review = [1262, 103, 598, 1121]
+const list = [248, 16, 736, 868]
+const review = [1000, 16, 424, 868]
 const landscape = board(1280, 640, paper)
 landscape.brand(66, 125, 70, navy)
 landscape.label('Switch tools.', 62, 310, 72, navy)
 landscape.label('Keep your place.', 62, 391, 72, blue)
-landscape.label('Move coding sessions across 11 tools.', 66, 480, 26, navy, 'left', 'Regular')
-landscape.window(library, list, 667, 54, 442)
-landscape.window(library, review, 947, 121, 257)
-landscape.spark(1185, 58, 38, gold)
-landscape.spark(1138, 85, 17, blue)
+landscape.label('Move coding sessions across 11 tools.', 66, 480, 26, navy, 'left', 500)
+landscape.window(library, list, 667, 54, 450)
+landscape.window(library, review, 963, 117, 236)
+landscape.spark(1202, 58, 38, gold)
+landscape.spark(1152, 85, 17, blue)
 landscape.save('social-preview')
 
 function portrait(name, image, crop, title, subtitle, bg, fg, accent, angle) {
   const art = board(1080, 1350, bg)
   art.brand(336, 65, 76, fg)
   art.label(title, 540, 255, 85, fg, 'center')
-  art.label(subtitle, 540, 336, 38, fg, 'center', 'Regular')
+  art.label(subtitle, 540, 336, 38, fg, 'center', 500)
   art.arch(angle > 0 ? 907 : 173, 1350, accent)
-  const x = angle > 0 ? 90 : 965
+  const x = angle > 0 ? 90 : 891
   art.spark(x, 555, 63, accent)
   art.spark(x + (angle > 0 ? 45 : -62), 473, 25, accent)
-  art.window(image, crop, angle > 0 ? 185 : 192, 430, angle > 0 ? 772 : 636, angle)
+  art.window(image, crop, angle > 0 ? 185 : 302, 430, angle > 0 ? 780 : 432, angle)
   art.save(name)
 }
 portrait('sessions', library, list, 'Find the right session.', 'Search conversations across 15 sources.', sky, navy, blue, .045)

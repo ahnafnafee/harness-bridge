@@ -98,8 +98,14 @@ def verify(bridge, qoder=None, expected_assets=None):
             api("/api/catalog", expected=401, authenticated=False)
             api("/api/catalog", expected=403, headers={"Origin": "https://other.example"})
             api("/api/catalog", expected=403, headers={"Host": "other.example"})
-            for asset, signature in [("/icon.png", b"\x89PNG"), ("/fonts/ibm-plex-sans.woff2", b"wOF2"), ("/fonts/ibm-plex-mono.woff2", b"wOF2")]:
+            providers = api("/api/catalog")["providers"]
+            assets = [("/icon.png", b"\x89PNG"), ("/fonts/GoogleSans.woff2", b"wOF2")]
+            assets.extend((f"/providers/{item['name']}.png", b"\x89PNG") for item in providers)
+            for asset, signature in assets:
                 with urllib.request.urlopen(base + asset, timeout=10) as response:
+                    assert response.headers.get_content_type() == (
+                        "image/png" if asset.endswith(".png") else "font/woff2"
+                    ), asset
                     content = response.read()
                     assert content.startswith(signature), asset
                     if expected_assets:
@@ -108,9 +114,17 @@ def verify(bridge, qoder=None, expected_assets=None):
             with urllib.request.urlopen(base + "/", timeout=10) as response:
                 assert b'/boot.js' in response.read()
                 assert "'wasm-unsafe-eval'" in response.headers["Content-Security-Policy"]
-            with urllib.request.urlopen(base + "/gpui/harness_bridge_ui.js", timeout=10) as response:
-                assert b'export function run' in response.read()
-            with urllib.request.urlopen(base + "/gpui/harness_bridge_ui_bg.wasm", timeout=10) as response:
+                assert "'unsafe-inline'" not in response.headers["Content-Security-Policy"]
+            for asset in ("/host.css", "/flows.css", "/boot.js", "/flows.js", "/rune/bridge.js"):
+                with urllib.request.urlopen(base + asset, timeout=10) as response:
+                    assert response.headers.get_content_type() == (
+                        "text/css" if asset.endswith(".css") else "text/javascript"
+                    ), asset
+                    body = response.read()
+                    assert body.strip(), asset
+                    if asset == "/rune/bridge.js":
+                        assert b"export function layout" in body and b"export function spring" in body
+            with urllib.request.urlopen(base + "/rune/bridge_bg.wasm", timeout=10) as response:
                 assert response.headers["Content-Type"] == "application/wasm"
                 assert response.headers["Content-Encoding"] == "gzip"
                 assert gzip.decompress(response.read()).startswith(b"\0asm")

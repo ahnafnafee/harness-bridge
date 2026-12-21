@@ -1,4 +1,4 @@
 /target
 /ui/target
-/src/web/gpui/*.wasm
+/src/web/*/*.wasm
 __pycache__/

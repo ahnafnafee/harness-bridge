@@ -35,7 +35,7 @@ Search for a session in the terminal. Press **Enter** to choose a destination an
 
 ### Local browser UI
 
-Run `harness-bridge ui --open` and keep the process running. Press **/** to search, filter by provider or project, then select a session to review its conversation and preview a transfer.
+Run `harness-bridge ui --open` and keep the process running. Search and preview sessions as soon as they appear, even while other tools are still scanning. Press **/** to search or filter by provider or project. Use **Refresh** to pick up changes saved outside the browser.
 
 The Material 3 Expressive interface uses Google Sans and provider logos. Rune handles layout and motion through WebAssembly. The executable serves all assets on `127.0.0.1`. Keep the printed URL private because it includes an access key. [Interface guide](docs/interfaces.md#local-browser-interface)
 

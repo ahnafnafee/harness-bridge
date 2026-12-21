@@ -10,7 +10,8 @@
 | `src/lib.rs`, `src/app.rs` | Shared application operations, provider catalog, session inspection and immutable preview/confirmation plans. |
 | `src/tui.rs` | Optional terminal workbench, Unicode text entry, background operations and terminal restoration. |
 | `src/web_ui.rs`, `src/web/` | Optional loopback browser server and embedded interface. |
-| `ui/` | Rust session index, layout and motion code compiled separately to WebAssembly. |
+| `src/web_ui/catalog.rs` | Background discovery, in-memory session index and paginated browser queries. |
+| `ui/` | Rune layout and motion code compiled separately to WebAssembly. |
 | `src/cli.rs` | Command parsing, query resolution, and migration orchestration. |
 | `src/family.rs` | Family discovery, translated parent ids, whole-family conversion preflight and writes. |
 | `src/portable.rs` | Versioned portable JSON, checksums, family validation, and a file-backed import source. |
@@ -79,7 +80,11 @@ python scripts/build_ui.py --check
 
 The browser renders native HTML controls. In `src/web/`, `index.html` and `host.css` define the Material 3 Expressive shell, `boot.js` manages the library, and `flows.js` and `flows.css` handle transfer dialogs and forms. The executable serves Google Sans and provider logos locally. See the [asset inventory](../assets/README.md) and [component notices](../assets/licenses/README.md).
 
-The separate Rust crate in `ui/` indexes sessions and filters and sorts the library. It uses `rune-layout` to size the navigation, library and details panes and `rune-motion` to sample a spring for transitions. The JavaScript bindings and compressed WebAssembly module live in `src/web/rune/`. Inspection responses include structured role and text excerpts alongside the plain excerpt used by the terminal.
+The browser requests a page of up to 50 sessions with `POST /api/catalog`. Up to four workers scan providers concurrently and send batches of session metadata to the HTTP thread, which owns the in-memory index. The browser polls for progress and can display and inspect results while discovery continues. The server filters and sorts the available records before selecting the requested page.
+
+Paging and search reuse the index. **Refresh**, a change to source locations or a session write invalidates it. External changes become visible after a rescan. Inspection, previews and portable exports resolve the selected provider and id against the index before reading the session. Inspection responses include structured role and text excerpts alongside the plain excerpt used by the terminal.
+
+The separate Rust crate in `ui/` uses `rune-layout` to size the navigation, library and details panes and `rune-motion` to sample a spring for transitions. The JavaScript bindings and compressed WebAssembly module live in `src/web/rune/`.
 
 The checked-in JavaScript bindings and compressed WebAssembly module allow a stable Rust installation to build the browser feature. `build.json` records source and artifact checksums; the browser-feature Rust tests reject stale bundles. To rebuild after changing frontend Rust code, install the pinned toolchain and matching binding generator, then run:
 

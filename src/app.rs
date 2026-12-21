@@ -273,7 +273,40 @@ pub struct TransferPlan {
 }
 
 impl TransferPlan {
-    pub fn prepare(mut request: TransferRequest, homes: &Homes) -> anyhow::Result<Self> {
+    pub fn prepare(request: TransferRequest, homes: &Homes) -> anyhow::Result<Self> {
+        Self::prepare_with(request, homes, |source, id| {
+            source
+                .discover()?
+                .into_iter()
+                .find(|r| r.id == id)
+                .context("the selected session is no longer available; refresh the list")
+        })
+    }
+
+    /// Use a reference from the server's current catalog generation. Never
+    /// accept a locator from the browser. Read the transcript anew for preview.
+    #[cfg(any(feature = "web-ui", test))]
+    pub(crate) fn prepare_selected(
+        request: TransferRequest,
+        homes: &Homes,
+        reference: Option<SessionRef>,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            request.file.is_none() || reference.is_none(),
+            "choose either a portable file or a native session"
+        );
+        Self::prepare_with(request, homes, |source, id| {
+            reference
+                .filter(|r| r.provider == source.name() && r.id == id)
+                .context("the selected session is no longer available; refresh the list")
+        })
+    }
+
+    fn prepare_with(
+        mut request: TransferRequest,
+        homes: &Homes,
+        select: impl FnOnce(&dyn providers::Provider, &str) -> anyhow::Result<SessionRef>,
+    ) -> anyhow::Result<Self> {
         let destination_info = providers::info(&request.to)?;
         anyhow::ensure!(
             destination_info.writable,
@@ -296,11 +329,7 @@ impl TransferPlan {
                 "source and destination must differ; use the command line for DSH preset copies"
             );
             let source = providers::provider_named(from, homes)?;
-            let reference = source
-                .discover()?
-                .into_iter()
-                .find(|r| r.id == request.id)
-                .context("the selected session is no longer available; refresh the list")?;
+            let reference = select(source.as_ref(), &request.id)?;
             if providers::info(from)?.export_required {
                 anyhow::ensure!(
                     request.cwd.is_some(),

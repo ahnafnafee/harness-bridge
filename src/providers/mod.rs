@@ -16,6 +16,17 @@ pub trait Provider {
 
     fn discover(&self) -> anyhow::Result<Vec<SessionRef>>;
 
+    /// Emit metadata as it becomes available. Stop when the consumer returns
+    /// false, for example after a change to the selected source directories.
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> anyhow::Result<()> {
+        for reference in self.discover()? {
+            if !emit(reference) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn read(&self, r: &SessionRef) -> anyhow::Result<Session>;
 
     /// Archive export can defer a known unavailable checkpoint to import.
@@ -142,17 +153,30 @@ pub fn provider_named(name: &str, homes: &Homes) -> anyhow::Result<Box<dyn Provi
         "qwen" => Ok(qwen::provider("qwen", homes.qwen.clone())),
         "opencode" => Ok(opencode::provider("opencode", homes.opencode.clone())),
         "qoder" => Ok(Box::new(qoder::QoderProvider::cli(
-            homes.qoder.clone().unwrap_or_else(crate::util::default_qoder_home),
+            homes
+                .qoder
+                .clone()
+                .unwrap_or_else(crate::util::default_qoder_home),
         ))),
         "qoder-ide" => Ok(Box::new(qoder::QoderProvider::ide(
-            homes.qoder.clone().unwrap_or_else(crate::util::default_qoder_home),
-            homes.qoder_ide_db.clone().or_else(|| homes.qoder.is_none().then(crate::util::default_qoder_ide_db).flatten()),
+            homes
+                .qoder
+                .clone()
+                .unwrap_or_else(crate::util::default_qoder_home),
+            homes.qoder_ide_db.clone().or_else(|| {
+                homes
+                    .qoder
+                    .is_none()
+                    .then(crate::util::default_qoder_ide_db)
+                    .flatten()
+            }),
         ))),
         other => match web::Format::from_name(other) {
-            Some(format) => Ok(Box::new(web::WebProvider::new(format, homes.export.clone()))),
-            None => anyhow::bail!(
-                "missing implementation for provider {other:?}"
-            ),
+            Some(format) => Ok(Box::new(web::WebProvider::new(
+                format,
+                homes.export.clone(),
+            ))),
+            None => anyhow::bail!("missing implementation for provider {other:?}"),
         },
     }
 }
@@ -192,11 +216,12 @@ pub fn info(name: &str) -> anyhow::Result<&'static ProviderInfo> {
         "antigravity-ide" => "agy-ide",
         other => other,
     };
-    CATALOG
-        .iter()
-        .find(|p| p.name == name)
-        .ok_or_else(|| {
-            let names = CATALOG.iter().map(|p| p.name).collect::<Vec<_>>().join(" | ");
-            anyhow::anyhow!("unknown provider {name:?} (expected: {names})")
-        })
+    CATALOG.iter().find(|p| p.name == name).ok_or_else(|| {
+        let names = CATALOG
+            .iter()
+            .map(|p| p.name)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        anyhow::anyhow!("unknown provider {name:?} (expected: {names})")
+    })
 }

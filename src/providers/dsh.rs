@@ -58,14 +58,9 @@ impl DshProvider {
         }
     }
 
-    fn projcache_title(&self, dsh_id: &str) -> Option<String> {
+    fn projcache_title(cache: &Path, dsh_id: &str) -> Option<String> {
         for name in [format!("{dsh_id}.json"), format!("session-{dsh_id}.json")] {
-            let p = self
-                .dsh_home
-                .join("storages")
-                .join("session_projcache")
-                .join("sessions")
-                .join(&name);
+            let p = cache.join(name);
             if let Ok(txt) = std::fs::read_to_string(&p) {
                 if let Ok(v) = serde_json::from_str::<Value>(&txt) {
                     if let Some(t) = v.pointer("/record/rows/title/val").and_then(|t| t.as_str()) {
@@ -305,24 +300,30 @@ impl super::Provider for DshProvider {
 
     fn discover(&self) -> anyhow::Result<Vec<SessionRef>> {
         let mut out = Vec::new();
+        self.discover_stream(&mut |session| {
+            out.push(session);
+            true
+        })?;
+        // Keep project/session directory order for callers collecting the full list.
+        out.sort_by(|a, b| Path::new(&a.locator).cmp(Path::new(&b.locator)));
+        Ok(out)
+    }
+
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> anyhow::Result<()> {
         let root = self.dsh_home.join("sessions");
-        let mut projects: Vec<_> = std::fs::read_dir(&root)?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_dir())
-            .collect();
-        projects.sort_by_key(|e| e.file_name());
-        for proj in projects {
-            let mut sessions: Vec<_> = std::fs::read_dir(proj.path())?
-                .filter_map(|e| e.ok())
-                .filter(|e| e.path().is_dir())
-                .collect();
-            sessions.sort_by_key(|e| e.file_name());
-            for s in sessions {
+        let cache = self.dsh_home.join("storages/session_projcache/sessions");
+        let cache = cache.is_dir().then_some(cache);
+        for proj in std::fs::read_dir(root)?.flatten() {
+            if !proj.path().is_dir() {
+                continue;
+            }
+            for s in std::fs::read_dir(proj.path())?.flatten() {
                 let folder_name = s.file_name().to_string_lossy().to_string();
-                let dsh_id = canonical_session_id(&folder_name).to_string();
+                let dsh_id = canonical_session_id(&folder_name);
                 if dsh_id.len() != 36 || dsh_id.chars().filter(|c| *c == '-').count() != 4 {
                     continue;
                 }
+                let directory = s.path();
                 let transcript = [
                     "session.v4.jsonl.zstd",
                     "session.v4.jsonl",
@@ -332,25 +333,29 @@ impl super::Provider for DshProvider {
                     "session.jsonl",
                 ]
                 .iter()
-                .map(|f| s.path().join(f))
+                .map(|f| directory.join(f))
                 .find(|p| p.exists());
                 let Some(transcript) = transcript else {
                     continue;
                 };
-                let title = self.projcache_title(&dsh_id);
-                out.push(SessionRef {
+                let title = cache
+                    .as_deref()
+                    .and_then(|p| Self::projcache_title(p, dsh_id));
+                if !emit(SessionRef {
                     provider: "dsh".into(),
-                    id: dsh_id.clone(),
+                    id: dsh_id.to_owned(),
                     title,
                     cwd: None,
                     created_ms: None,
                     updated_ms: None,
                     locator: transcript.to_string_lossy().to_string(),
                     migrated: false,
-                });
+                }) {
+                    return Ok(());
+                }
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     fn read(&self, r: &SessionRef) -> anyhow::Result<Session> {

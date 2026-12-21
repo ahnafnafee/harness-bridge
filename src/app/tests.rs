@@ -34,6 +34,79 @@ fn fixture(root: &Path) -> (Homes, SessionRef) {
 }
 
 #[test]
+fn cached_preview_skips_discovery_but_reads_current_contents() {
+    let root = tempfile::tempdir().unwrap();
+    let (homes, mut reference) = fixture(root.path());
+    // Keep a valid transcript under a name excluded from directory discovery.
+    let path = Path::new(&reference.locator).with_extension("fixture");
+    std::fs::rename(&reference.locator, &path).unwrap();
+    reference.locator = path.to_string_lossy().into_owned();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("captured prompt", "latest prompt")).unwrap();
+
+    let request = TransferRequest::new(&reference, "qoder");
+    assert!(TransferPlan::prepare(request.clone(), &homes).is_err());
+    let plan = TransferPlan::prepare_selected(request, &homes, Some(reference)).unwrap();
+    assert!(!homes.qoder.unwrap().exists());
+    let outcome = plan.execute().unwrap();
+    let written = std::fs::read_to_string(outcome.location).unwrap();
+    assert!(written.contains("latest prompt"));
+}
+
+#[test]
+fn cached_preview_requires_a_matching_server_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let (homes, reference) = fixture(root.path());
+    let mut request = TransferRequest::new(&reference, "qoder");
+    for cached in [
+        None,
+        Some(SessionRef {
+            id: "another".into(),
+            ..reference.clone()
+        }),
+        Some(SessionRef {
+            provider: "pi".into(),
+            ..reference.clone()
+        }),
+    ] {
+        // A missing reference must not trigger a full scan of this valid store.
+        assert!(TransferPlan::prepare_selected(request.clone(), &homes, cached).is_err());
+    }
+    let mut payload = serde_json::to_value(&request).unwrap();
+    payload["locator"] = json!(reference.locator);
+    assert!(serde_json::from_value::<TransferRequest>(payload).is_err());
+
+    let file = root.path().join("session.hbridge.json");
+    export(&reference, &homes, &file, false, false).unwrap();
+    request.file = Some(file);
+    request.from.clear();
+    request.id.clear();
+    assert!(TransferPlan::prepare_selected(request.clone(), &homes, Some(reference)).is_err());
+    assert!(TransferPlan::prepare_selected(request, &homes, None).is_ok());
+}
+
+#[test]
+fn streamed_discovery_stops_when_the_consumer_cancels() {
+    let root = tempfile::tempdir().unwrap();
+    let (homes, reference) = fixture(root.path());
+    std::fs::copy(
+        &reference.locator,
+        Path::new(&reference.locator).with_file_name("second.jsonl"),
+    )
+    .unwrap();
+    let source = providers::provider_named("claude", &homes).unwrap();
+    assert_eq!(source.discover().unwrap().len(), 2);
+    let mut rows = 0;
+    source
+        .discover_stream(&mut |_| {
+            rows += 1;
+            false
+        })
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[test]
 fn confirmation_uses_the_previewed_source_snapshot() {
     let root = tempfile::tempdir().unwrap();
     let (homes, reference) = fixture(root.path());

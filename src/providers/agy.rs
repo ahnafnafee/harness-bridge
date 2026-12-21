@@ -1605,6 +1605,15 @@ impl super::Provider for AgyProvider {
     }
 
     fn discover(&self) -> anyhow::Result<Vec<SessionRef>> {
+        let mut out = Vec::new();
+        self.discover_stream(&mut |reference| {
+            out.push(reference);
+            true
+        })?;
+        Ok(out)
+    }
+
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> anyhow::Result<()> {
         let db = self.summaries_db();
         if !db.exists() {
             anyhow::bail!("no Antigravity conversation index at {}", db.display());
@@ -1625,7 +1634,6 @@ impl super::Provider for AgyProvider {
                 r.get::<_, i64>(5)?,
             ))
         })?;
-        let mut out = Vec::new();
         for row in rows {
             let (id, title, preview, modified, workspaces, steps) = row?;
             // an index row without data cannot be read: the desktop app copies
@@ -1645,7 +1653,7 @@ impl super::Provider for AgyProvider {
                 .filter(|path| !path.trim().is_empty());
             // only the modified time is indexed
             let created_ms = parse_agy_ts(&modified);
-            out.push(SessionRef {
+            if !emit(SessionRef {
                 provider: self.provider_name().into(),
                 id,
                 // many CLI rows keep the first prompt only in the preview
@@ -1659,9 +1667,11 @@ impl super::Provider for AgyProvider {
                 updated_ms: created_ms,
                 locator: format!("steps={steps}"),
                 migrated: false,
-            });
+            }) {
+                break;
+            }
         }
-        Ok(out)
+        Ok(())
     }
 
     fn read(&self, r: &SessionRef) -> anyhow::Result<Session> {

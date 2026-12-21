@@ -55,15 +55,19 @@ impl CodexProvider {
     }
 
     fn session_titles(&self) -> std::collections::HashMap<String, String> {
+        use std::io::{BufRead, BufReader};
+
+        #[derive(serde::Deserialize)]
+        struct IndexEntry {
+            id: String,
+            thread_name: String,
+        }
+
         let mut titles = std::collections::HashMap::new();
-        if let Ok(index) = std::fs::read_to_string(self.codex_home.join("session_index.jsonl")) {
-            for line in index.lines() {
-                if let Ok(entry) = serde_json::from_str::<Value>(line) {
-                    if let (Some(id), Some(title)) =
-                        (entry["id"].as_str(), entry["thread_name"].as_str())
-                    {
-                        titles.insert(id.to_string(), title.to_string());
-                    }
+        if let Ok(index) = std::fs::File::open(self.codex_home.join("session_index.jsonl")) {
+            for line in BufReader::new(index).lines().map_while(Result::ok) {
+                if let Ok(entry) = serde_json::from_str::<IndexEntry>(&line) {
+                    titles.insert(entry.id, entry.thread_name);
                 }
             }
         }
@@ -154,38 +158,54 @@ mod glob {
 
     pub fn walk(root: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
         let mut out = Vec::new();
-        for entry in std::fs::read_dir(root)? {
-            let p = entry?.path();
-            if p.is_dir() {
-                out.extend(walk(&p)?);
-            } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                // Codex Desktop compresses most rollouts; both forms are read.
-                if name.ends_with(".jsonl") || name.ends_with(".jsonl.zst") {
-                    out.push(p);
+        visit(root, &mut |file| {
+            out.push(file);
+            true
+        })?;
+        Ok(out)
+    }
+
+    /// Native year, month, day and rollout names sort chronologically. Visit
+    /// only one directory at a time so a cancelled scan never opens older days.
+    pub fn visit(
+        root: &Path,
+        emit: &mut dyn FnMut(std::path::PathBuf) -> bool,
+    ) -> anyhow::Result<bool> {
+        let mut entries = std::fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_cached_key(|entry| std::cmp::Reverse(entry.file_name()));
+        for entry in entries {
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            if kind.is_dir() || (kind.is_symlink() && path.is_dir()) {
+                if !visit(&path, emit)? {
+                    return Ok(false);
+                }
+            } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) && !emit(path) {
+                    return Ok(false);
                 }
             }
         }
-        Ok(out)
+        Ok(true)
     }
 
     /// Read only the first line (session_meta) without loading multi-MB files.
     /// Meta lines carry base_instructions (~25 KB), so read a generous prefix.
     pub fn read_first_line(path: &Path) -> Option<String> {
-        use std::io::Read;
-        let mut f = std::fs::File::open(path).ok()?;
-        let mut buf = vec![0u8; 128 * 1024];
-        let n = f.read(&mut buf).ok()?;
-        buf.truncate(n);
-        let mut reader: Box<dyn std::io::BufRead> = if buf.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-            Box::new(std::io::BufReader::new(
-                zstd::stream::read::Decoder::with_buffer(std::io::BufReader::new(buf.as_slice()))
-                    .ok()?,
-            ))
-        } else {
-            Box::new(std::io::BufReader::new(buf.as_slice()))
-        };
+        use std::io::{BufRead, BufReader, Read};
+        let file = std::fs::File::open(path).ok()?;
+        let mut input = BufReader::new(file.take(128 * 1024));
         let mut line = String::new();
-        reader.read_line(&mut line).ok()?;
+        if input
+            .fill_buf()
+            .ok()?
+            .starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
+        {
+            let decoded = zstd::stream::read::Decoder::with_buffer(input).ok()?;
+            BufReader::new(decoded).read_line(&mut line).ok()?;
+        } else {
+            input.read_line(&mut line).ok()?;
+        }
         Some(line)
     }
 }
@@ -427,8 +447,16 @@ impl super::Provider for CodexProvider {
 
     fn discover(&self) -> anyhow::Result<Vec<SessionRef>> {
         let mut refs = Vec::new();
+        self.discover_stream(&mut |reference| {
+            refs.push(reference);
+            true
+        })?;
+        Ok(refs)
+    }
+
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> anyhow::Result<()> {
         let titles = self.session_titles();
-        for f in glob::walk(&self.codex_home.join("sessions"))? {
+        glob::visit(&self.codex_home.join("sessions"), &mut |f| {
             let name = f
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -446,18 +474,18 @@ impl super::Provider for CodexProvider {
                 .collect::<Vec<_>>()
                 .join("-");
             if id.len() != 36 || id.chars().filter(|c| *c == '-').count() != 4 {
-                continue;
+                return true;
             }
             let meta_line = match glob::read_first_line(&f) {
                 Some(l) => l,
-                None => continue,
+                None => return true,
             };
             let Ok(meta_line) = serde_json::from_str::<Value>(&meta_line) else {
-                continue;
+                return true;
             };
-            let meta = meta_line.get("payload").cloned().unwrap_or(Value::Null);
+            let meta = &meta_line["payload"];
             if meta.get("cwd").is_none() {
-                continue;
+                return true;
             }
             let updated = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
             let updated_ms = updated.map(|t| {
@@ -465,7 +493,7 @@ impl super::Provider for CodexProvider {
                     .map(|d| d.as_millis() as i64)
                     .unwrap_or(0)
             });
-            refs.push(SessionRef {
+            emit(SessionRef {
                 provider: "codex".into(),
                 id: id.clone(),
                 title: titles.get(&id).cloned(),
@@ -477,9 +505,9 @@ impl super::Provider for CodexProvider {
                 updated_ms,
                 locator: f.to_string_lossy().to_string(),
                 migrated: false,
-            });
-        }
-        Ok(refs)
+            })
+        })?;
+        Ok(())
     }
 
     fn read(&self, r: &SessionRef) -> anyhow::Result<Session> {

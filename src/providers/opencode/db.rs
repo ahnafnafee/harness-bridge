@@ -22,9 +22,6 @@ fn open(home: &Path, writable: bool) -> Result<Connection> {
 }
 
 pub(super) fn discover(home: &Path) -> Result<Vec<SessionRef>> {
-    if !home.join("opencode.db").try_exists()? {
-        return Ok(vec![]);
-    }
     list(home, None)
 }
 
@@ -33,6 +30,22 @@ pub(super) fn children(home: &Path, id: &str) -> Result<Vec<SessionRef>> {
 }
 
 fn list(home: &Path, parent: Option<&str>) -> Result<Vec<SessionRef>> {
+    let mut out = Vec::new();
+    stream(home, parent, &mut |reference| {
+        out.push(reference);
+        true
+    })?;
+    Ok(out)
+}
+
+pub(super) fn stream(
+    home: &Path,
+    parent: Option<&str>,
+    emit: &mut dyn FnMut(SessionRef) -> bool,
+) -> Result<()> {
+    if parent.is_none() && !home.join("opencode.db").try_exists()? {
+        return Ok(());
+    }
     let db = open(home, false)?;
     let mut stmt = db.prepare(
         "SELECT id,title,directory,time_created,time_updated,
@@ -52,7 +65,12 @@ fn list(home: &Path, parent: Option<&str>) -> Result<Vec<SessionRef>> {
             migrated: r.get(5)?,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    for row in rows {
+        if !emit(row?) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn read(home: &Path, id: &str) -> Result<Value> {

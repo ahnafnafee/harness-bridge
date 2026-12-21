@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
 };
 
@@ -255,6 +255,82 @@ fn parse(name: &str, rows: &[Value]) -> Result<Session> {
     })
 }
 
+// Titles can change anywhere in an append-only journal. Scan for renames
+// without constructing a session tree or decoding the embedded archive.
+fn reference(name: &str, path: &Path) -> Result<SessionRef> {
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let mut line = String::new();
+    let mut headers = vec![];
+    loop {
+        line.clear();
+        ensure!(reader.read_line(&mut line)? != 0, "missing Pi header");
+        if line.trim().is_empty() {
+            continue;
+        }
+        headers.push(serde_json::from_str::<Value>(&line)?);
+        if headers.len() == 2 || headers[0]["type"] != "title" {
+            break;
+        }
+    }
+    let (h, _) = header(&headers)?;
+    let mut migrated = false;
+    let mut prompt = None;
+    let mut info = None;
+    let mut updated_ms = None;
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(rename = "customType")]
+        custom_type: Option<String>,
+        name: Option<String>,
+        message: Option<Message>,
+        timestamp: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Message {
+        role: String,
+    }
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let entry = serde_json::from_str::<Entry>(&line)?;
+        migrated |= entry.custom_type.as_deref() == Some(ARCHIVE);
+        if entry.kind == "session_info" {
+            info = entry.name;
+        }
+        if prompt.is_none() && entry.message.is_some_and(|msg| msg.role == "user") {
+            let row = serde_json::from_str::<Value>(&line)?;
+            let body = &row["message"]["content"];
+            prompt = body
+                .as_str()
+                .or_else(|| body.as_array()?.iter().find_map(|b| b["text"].as_str()))
+                .map(|s| s.chars().take(100).collect());
+        }
+        updated_ms = entry.timestamp;
+    }
+    Ok(SessionRef {
+        provider: name.into(),
+        id: field(h, "id")?.into(),
+        title: info
+            .or_else(|| title(&headers))
+            .filter(|s| !s.is_empty())
+            .or(prompt),
+        cwd: h["cwd"].as_str().map(String::from),
+        created_ms: time(h).ok(),
+        updated_ms: updated_ms
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+            .map(|d| d.timestamp_millis()),
+        locator: path.display().to_string(),
+        migrated,
+    })
+}
+
 impl Provider for Pi {
     fn name(&self) -> &'static str {
         self.name
@@ -263,9 +339,17 @@ impl Provider for Pi {
         self
     }
     fn discover(&self) -> Result<Vec<SessionRef>> {
-        let mut refs = vec![];
+        let mut result = Vec::new();
+        self.discover_stream(&mut |session| {
+            result.push(session);
+            true
+        })?;
+        Ok(result)
+    }
+
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> Result<()> {
         if !self.root.try_exists()? {
-            return Ok(refs);
+            return Ok(());
         }
         for bucket in fs::read_dir(&self.root)? {
             let bucket = bucket?;
@@ -278,29 +362,14 @@ impl Provider for Pi {
                 if !file.file_type()?.is_file() || path.extension().is_none_or(|e| e != "jsonl") {
                     continue;
                 }
-                let Ok(records) = rows(&path) else { continue };
-                let Ok((h, entries)) = header(&records) else {
-                    continue;
-                };
-                let Ok(id) = field(h, "id") else { continue };
-                refs.push(SessionRef {
-                    provider: self.name.into(),
-                    id: id.into(),
-                    cwd: h["cwd"].as_str().map(String::from),
-                    title: title(&records).or_else(|| {
-                        entries.iter().find(|e| e["message"]["role"] == "user")?["message"]
-                            ["content"]
-                            .as_str()
-                            .map(|s| s.chars().take(100).collect())
-                    }),
-                    created_ms: time(h).ok(),
-                    updated_ms: entries.last().and_then(|e| time(e).ok()),
-                    locator: path.display().to_string(),
-                    migrated: entries.iter().any(|e| e["customType"] == ARCHIVE),
-                });
+                if let Ok(session) = reference(self.name, &path) {
+                    if !emit(session) {
+                        return Ok(());
+                    }
+                }
             }
         }
-        Ok(refs)
+        Ok(())
     }
     fn children(&self, parent: &SessionRef) -> Result<Vec<SessionRef>> {
         let mut children = vec![];
@@ -643,6 +712,48 @@ mod tests {
             assert!(matches!(&active[3].kind,EventKind::Message{text,..} if text=="after import"));
             assert!(p.write(&s, &WriteOpts::default()).is_err());
         }
+        Ok(())
+    }
+    #[test]
+    fn pi_stream_discovery() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let native = reference(
+            "pi",
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/native/pi/session.jsonl")
+                .as_path(),
+        )?;
+        assert_eq!(native.title.as_deref(), Some("probe-user-01"));
+        assert_eq!(native.cwd.as_deref(), Some("/project"));
+        assert_eq!(native.updated_ms, Some(1797863343953));
+        let bucket = dir.path().join("sessions").join("--src--");
+        fs::create_dir_all(&bucket)?;
+        let mut entries = journal();
+        entries.push(
+            json!({"type":"custom","customType":ARCHIVE,"data":{"events":["x".repeat(256000)]}}),
+        );
+        entries.push(
+            json!({"type":"session_info","name":"final title","timestamp":iso_ms(1234567899999)}),
+        );
+        for i in 0..3 {
+            entries[0]["id"] = json!(i.to_string());
+            let mut file = fs::File::create(bucket.join(format!("{i}.jsonl")))?;
+            for e in &entries {
+                writeln!(file, "{e}")?;
+            }
+        }
+        let p = provider("pi", Some(dir.path().into()));
+        let mut seen = 0;
+        p.discover_stream(&mut |r| {
+            seen += 1;
+            assert!(r.migrated);
+            assert_eq!(r.title.as_deref(), Some("final title"));
+            assert_eq!(r.updated_ms, Some(1234567899999));
+            assert_eq!(r.cwd.as_deref(), Some("/src"));
+            false
+        })?;
+        assert_eq!(seen, 1);
+        assert_eq!(p.discover()?.len(), 3);
         Ok(())
     }
 }

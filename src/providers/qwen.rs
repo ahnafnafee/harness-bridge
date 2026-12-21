@@ -131,34 +131,59 @@ fn archive(path: &Path) -> PathBuf {
 // List by header even when a later message or checkpoint cannot be converted.
 // Reading the selected session will surface the specific failure.
 fn reference(path: &Path) -> Result<SessionRef> {
-    let mut lines = BufReader::new(fs::File::open(path)?).lines();
-    let first = lines
-        .find(|line| line.as_ref().is_ok_and(|s| !s.trim().is_empty()))
-        .context("empty Qwen transcript")??;
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let mut first = String::new();
+    loop {
+        first.clear();
+        ensure!(reader.read_line(&mut first)? != 0, "empty Qwen transcript");
+        if !first.trim().is_empty() {
+            break;
+        }
+    }
     let row: Value = serde_json::from_str(&first)?;
     let created = timestamp(&row)?;
     let mut updated = created;
     let mut title = None;
     let mut prompt = None;
-    let mut inspect = |record: &Value| {
-        if record["subtype"] == "custom_title" {
-            title = record["systemPayload"]["customTitle"]
-                .as_str()
-                .map(str::to_owned);
+    // Renames can precede later activity. Keep the last valid timestamp
+    // even with an unfinished final line. Skip tool data and checkpoints.
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        timestamp: Option<String>,
+        subtype: Option<String>,
+        #[serde(rename = "type")]
+        kind: Option<String>,
+    }
+    let mut line = first;
+    loop {
+        if let Ok(entry) = serde_json::from_str::<Entry>(&line) {
+            if entry.subtype.as_deref() == Some("custom_title") {
+                title = serde_json::from_str::<Value>(&line)?["systemPayload"]["customTitle"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
+            if entry.kind.as_deref() == Some("user") && prompt.is_none() {
+                let row = serde_json::from_str::<Value>(&line)?;
+                prompt = row["message"]["parts"]
+                    .as_array()
+                    .and_then(|parts| {
+                        parts
+                            .iter()
+                            .filter(|part| part["thought"] != true)
+                            .find_map(|part| part["text"].as_str())
+                    })
+                    .map(|s| s.chars().take(100).collect());
+            }
+            if let Some(time) = entry
+                .timestamp
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+            {
+                updated = time.timestamp_millis();
+            }
         }
-        if record["type"] == "user" && prompt.is_none() {
-            prompt = record["message"]["parts"][0]["text"]
-                .as_str()
-                .map(|s| s.chars().take(100).collect());
-        }
-        if let Ok(time) = timestamp(record) {
-            updated = time;
-        }
-    };
-    inspect(&row);
-    for line in lines {
-        if let Ok(record) = serde_json::from_str(&line?) {
-            inspect(&record);
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
         }
     }
     Ok(SessionRef {
@@ -324,9 +349,17 @@ impl Provider for Qwen {
     }
     fn discover(&self) -> Result<Vec<SessionRef>> {
         let mut result = Vec::new();
+        self.discover_stream(&mut |session| {
+            result.push(session);
+            true
+        })?;
+        Ok(result)
+    }
+
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> Result<()> {
         let root = self.0.join("projects");
         if !root.is_dir() {
-            return Ok(result);
+            return Ok(());
         }
         for project in fs::read_dir(root)? {
             let chats = project?.path().join("chats");
@@ -339,11 +372,13 @@ impl Provider for Qwen {
                     continue;
                 }
                 if let Ok(session) = reference(&path) {
-                    result.push(session);
+                    if !emit(session) {
+                        return Ok(());
+                    }
                 }
             }
         }
-        Ok(result)
+        Ok(())
     }
 
     fn children(&self, parent: &SessionRef) -> Result<Vec<SessionRef>> {
@@ -662,6 +697,52 @@ mod tests {
             ],
         );
         assert!(read_session(&path).is_err());
+        Ok(())
+    }
+    #[test]
+    fn qwen_stream_discovery() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let chats = dir.path().join("projects/demo/chats");
+        fs::create_dir_all(&chats)?;
+        let mut rich = prompt("first", None, "start");
+        rich["message"]["parts"] = json!([{"fileData":{}},{"text":"question"}]);
+        let rich_path = dir.path().join("rich.jsonl");
+        transcript(&rich_path, &[rich]);
+        assert_eq!(reference(&rich_path)?.title.as_deref(), Some("question"));
+        for i in 0..3 {
+            let path = chats.join(format!("{i}.jsonl"));
+            transcript(
+                &path,
+                &[
+                    prompt("first", None, "start"),
+                    row(
+                        "title",
+                        Some("first"),
+                        json!({"subtype":"custom_title","systemPayload":{"customTitle":"renamed"}}),
+                    ),
+                    row(
+                        "later",
+                        Some("title"),
+                        json!({"timestamp":"2026-08-31T12:01:00Z","toolOutput":"x".repeat(256000)}),
+                    ),
+                ],
+            );
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&path)?
+                .write_all(b"\n{")?;
+        }
+        let p = provider("qwen", Some(dir.path().into()));
+        let mut seen = 0;
+        p.discover_stream(&mut |r| {
+            seen += 1;
+            assert_eq!(r.title.as_deref(), Some("renamed"));
+            assert_eq!(r.updated_ms.unwrap() - r.created_ms.unwrap(), 60_000);
+            assert_eq!(r.cwd.as_deref(), Some("/demo"));
+            false
+        })?;
+        assert_eq!(seen, 1);
+        assert_eq!(p.discover()?.len(), 3);
         Ok(())
     }
 }

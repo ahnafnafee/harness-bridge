@@ -29,6 +29,9 @@ impl Provider for OpenCode {
     fn discover(&self) -> Result<Vec<SessionRef>> {
         db::discover(&self.0)
     }
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> Result<()> {
+        db::stream(&self.0, None, emit)
+    }
     fn children(&self, parent: &SessionRef) -> Result<Vec<SessionRef>> {
         db::children(&self.0, &parent.id)
     }

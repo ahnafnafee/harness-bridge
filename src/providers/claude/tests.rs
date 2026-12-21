@@ -1,6 +1,57 @@
 use super::*;
 use crate::providers::{codex::CodexProvider, Provider};
 
+#[test]
+fn streamed_discovery_defers_older_prompts_and_stops_on_request() {
+    let home = tempfile::tempdir().unwrap();
+    let provider = ClaudeProvider::new(home.path().to_owned());
+    let project = home.path().join("projects/test");
+    std::fs::create_dir_all(&project).unwrap();
+    let old = project.join("older.jsonl");
+    std::fs::File::create(&old)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+        .unwrap();
+    let prompt = r#"{"type":"user","cwd":"/project","message":{"content":"Hello"}}"#;
+    std::fs::write(project.join("newer.jsonl"), prompt).unwrap();
+    let mut ids = Vec::new();
+    provider
+        .discover_stream(&mut |row| {
+            assert_eq!(row.title.as_deref(), Some("Hello"));
+            if ids.is_empty() {
+                std::fs::write(&old, prompt).unwrap();
+            }
+            ids.push(row.id);
+            true
+        })
+        .unwrap();
+    assert_eq!(ids, ["newer", "older"]);
+    ids.clear();
+    provider
+        .discover_stream(&mut |row| {
+            ids.push(row.id);
+            false
+        })
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    std::fs::create_dir(project.join("older")).unwrap();
+    std::fs::write(
+        project.join("older/custom-title.json"),
+        r#"{"customTitle":"Renamed"}"#,
+    )
+    .unwrap();
+    let rows = provider.discover().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.id == "older")
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Renamed")
+    );
+}
+
 struct Fixture {
     dir: std::path::PathBuf,
     source: SessionRef,

@@ -2,6 +2,42 @@ use super::*;
 use crate::providers::{dsh::DshProvider, Provider};
 
 #[test]
+fn streamed_discovery_visits_recent_days_first_and_stops_on_request() {
+    let home = tempfile::tempdir().unwrap();
+    let provider = CodexProvider::new(home.path().to_owned());
+    let recent = home.path().join("sessions/2026/01/01");
+    let old = home.path().join("sessions/2025/12/31");
+    std::fs::create_dir_all(&recent).unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    let metadata = r#"{"payload":{"cwd":"/project"}}"#;
+    let newest = "00000000-0000-0000-0000-000000000002";
+    std::fs::write(recent.join(format!("rollout-{newest}.jsonl")), metadata).unwrap();
+    let older = old.join("rollout-00000000-0000-0000-0000-000000000001.jsonl");
+    let mut count = 0;
+    provider
+        .discover_stream(&mut |row| {
+            count += 1;
+            if count == 1 {
+                assert_eq!(row.id, newest);
+                // The next directory must not have been enumerated yet.
+                std::fs::write(&older, metadata).unwrap();
+            }
+            true
+        })
+        .unwrap();
+    assert_eq!(count, 2);
+    count = 0;
+    provider
+        .discover_stream(&mut |_| {
+            count += 1;
+            false
+        })
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(provider.discover().unwrap().len(), 2);
+}
+
+#[test]
 fn desktop_names_override_prompt_titles_with_legacy_schema_fallback() {
     let dir = std::env::temp_dir().join(format!(
         "hb-desktop-names-{}",
@@ -603,11 +639,10 @@ fn compressed_rollouts_join_discovery_and_serve_as_the_desktop_template() {
         .iter()
         .map(Value::to_string)
         .collect::<Vec<_>>()
-        .join("\n") + "\n";
+        .join("\n")
+        + "\n";
     std::fs::write(
-        sessions.join(
-            "rollout-2026-12-08T00-00-00-11111111-2222-3333-4444-555555555555.jsonl.zst",
-        ),
+        sessions.join("rollout-2026-12-08T00-00-00-11111111-2222-3333-4444-555555555555.jsonl.zst"),
         zstd::stream::encode_all(text.as_bytes(), 3).unwrap(),
     )
     .unwrap();

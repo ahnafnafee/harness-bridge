@@ -242,7 +242,17 @@ impl Provider for QoderProvider {
     }
 
     fn discover(&self) -> anyhow::Result<Vec<SessionRef>> {
-        let mut references = Vec::new();
+        let mut out = Vec::new();
+        self.discover_stream(&mut |reference| {
+            out.push(reference);
+            true
+        })?;
+        out.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> anyhow::Result<()> {
+        let mut seen = std::collections::HashSet::new();
         let projects = self.home.join("projects");
         if projects.is_dir() {
             for entry in std::fs::read_dir(&projects)? {
@@ -258,7 +268,13 @@ impl Provider for QoderProvider {
                 for entry in std::fs::read_dir(&directory)? {
                     let path = entry?.path();
                     if path.extension().is_some_and(|ext| ext == "jsonl") {
-                        references.push(self.reference(&path)?);
+                        let reference = self.reference(&path)?;
+                        if self.ide {
+                            seen.insert(reference.id.clone());
+                        }
+                        if !emit(reference) {
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -267,7 +283,7 @@ impl Provider for QoderProvider {
             if let Some(database) = &self.desktop_db {
                 if database.is_file() {
                     for mut reference in desktop::discover(database)? {
-                        if !references.iter().any(|r| r.id == reference.id) {
+                        if seen.insert(reference.id.clone()) {
                             // Recent desktop builds use the CLI runtime. Prefer
                             // its committed context when that exact session has
                             // a local transcript, retaining the desktop title.
@@ -281,7 +297,9 @@ impl Provider for QoderProvider {
                                     reference.locator = transcript.to_string_lossy().into();
                                 }
                             }
-                            references.push(reference);
+                            if !emit(reference) {
+                                return Ok(());
+                            }
                         }
                     }
                 }
@@ -292,8 +310,7 @@ impl Provider for QoderProvider {
             "no Qoder history at {}; initialize Qoder or pass --qoder-home",
             self.home.display()
         );
-        references.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then(a.id.cmp(&b.id)));
-        Ok(references)
+        Ok(())
     }
 
     fn read(&self, reference: &SessionRef) -> anyhow::Result<Session> {

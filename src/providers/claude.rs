@@ -56,41 +56,71 @@ impl super::Provider for ClaudeProvider {
 
     fn discover(&self) -> anyhow::Result<Vec<SessionRef>> {
         let mut refs = Vec::new();
+        self.discover_stream(&mut |reference| {
+            refs.push(reference);
+            true
+        })?;
+        Ok(refs)
+    }
+
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> anyhow::Result<()> {
+        // Projects have no recency index. Prioritize active project directories,
+        // then their newest transcripts, without opening unrelated projects.
         let projects = self.claude_home.join("projects");
-        for slug_dir in std::fs::read_dir(&projects)?.filter_map(|e| e.ok()) {
-            if !slug_dir.path().is_dir() {
-                continue;
+        let mut dirs = std::fs::read_dir(projects)?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .collect::<Vec<_>>();
+        dirs.sort_by_cached_key(|entry| {
+            std::cmp::Reverse(entry.metadata().and_then(|m| m.modified()).ok())
+        });
+        for dir in dirs {
+            let slug = dir.file_name();
+            // Reuse the directory listing to avoid a failed filesystem open
+            // per transcript when the optional title folder is absent.
+            let mut siblings = std::collections::HashSet::new();
+            let mut files = Vec::new();
+            for entry in std::fs::read_dir(dir.path())?.filter_map(Result::ok) {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "jsonl") {
+                    files.push((entry.metadata().and_then(|m| m.modified()).ok(), path));
+                } else {
+                    siblings.insert(entry.file_name().to_string_lossy().to_ascii_lowercase());
+                }
             }
-            for f in std::fs::read_dir(slug_dir.path())?.filter_map(|e| e.ok()) {
-                let p = f.path();
-                if p.extension().map(|e| e == "jsonl").unwrap_or(false) {
-                    let id = p
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let slug_name = slug_dir.file_name().to_string_lossy().to_string();
-                    let (cwd, first_prompt, created_ms) = discovery_metadata(&p);
-                    let title = self.custom_title(&slug_name, &id).or(first_prompt);
-                    let md = f.metadata().ok();
-                    refs.push(SessionRef {
-                        provider: "claude".into(),
-                        id: id.clone(),
-                        title,
-                        cwd,
-                        created_ms,
-                        updated_ms: md.as_ref().and_then(|m| m.modified().ok()).map(|t| {
-                            t.duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_millis() as i64)
-                                .unwrap_or(0)
-                        }),
-                        locator: p.to_string_lossy().to_string(),
-                        migrated: false,
-                    });
+            files.sort_unstable_by(|a, b| b.cmp(a));
+            for (updated, path) in files {
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let (cwd, first_prompt, created_ms) = discovery_metadata(&path);
+                let title = if siblings.contains(&id.to_ascii_lowercase()) {
+                    self.custom_title(&slug.to_string_lossy(), &id)
+                        .or(first_prompt)
+                } else {
+                    first_prompt
+                };
+                if !emit(SessionRef {
+                    provider: "claude".into(),
+                    id,
+                    title,
+                    cwd,
+                    created_ms,
+                    updated_ms: updated.map(|t| {
+                        t.duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0)
+                    }),
+                    locator: path.to_string_lossy().into_owned(),
+                    migrated: false,
+                }) {
+                    return Ok(());
                 }
             }
         }
-        Ok(refs)
+        Ok(())
     }
 
     fn read(&self, r: &SessionRef) -> anyhow::Result<Session> {

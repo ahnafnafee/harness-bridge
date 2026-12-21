@@ -52,6 +52,15 @@ impl super::Provider for ZcodeProvider {
     }
 
     fn discover(&self) -> anyhow::Result<Vec<SessionRef>> {
+        let mut out = Vec::new();
+        self.discover_stream(&mut |reference| {
+            out.push(reference);
+            true
+        })?;
+        Ok(out)
+    }
+
+    fn discover_stream(&self, emit: &mut dyn FnMut(SessionRef) -> bool) -> anyhow::Result<()> {
         let con = self.open_ro()?;
         let mut stmt = con.prepare(
             "select id, title, directory, time_created, time_updated from session order by time_updated desc",
@@ -65,10 +74,9 @@ impl super::Provider for ZcodeProvider {
                 r.get::<_, i64>(4)?,
             ))
         })?;
-        let mut out = Vec::new();
         for row in rows {
             let (id, title, directory, created, updated) = row?;
-            out.push(SessionRef {
+            if !emit(SessionRef {
                 provider: "zcode".into(),
                 id: id.clone(),
                 title: Some(title),
@@ -77,9 +85,11 @@ impl super::Provider for ZcodeProvider {
                 updated_ms: Some(updated),
                 locator: id,
                 migrated: false,
-            });
+            }) {
+                break;
+            }
         }
-        Ok(out)
+        Ok(())
     }
 
     fn read(&self, r: &SessionRef) -> anyhow::Result<Session> {

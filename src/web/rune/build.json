@@ -2,17 +2,16 @@
   "rune_rev": "17f3599fc31c8a31ad2cde8cc20824ce45840d9a",
   "toolchain": "nightly-2026-10-15",
   "wasm_bindgen": "0.2.127",
-  "wasm_bytes": 584264,
+  "wasm_bytes": 463764,
   "sources": {
-    "ui/Cargo.toml": "7a59b30ea472c8e41794fbac82c38ab8e9db3c574c954433e3886c3aef8cdd3e",
-    "ui/Cargo.lock": "81fc65b95cd0d2c86ce9a65e005a4c4bcafdaba66bd3833e982a8fbba2b1b8fa",
+    "ui/Cargo.toml": "3ee4ebb02d42b127303cd36df88adb8b8c33383e3244a8339eaec927d6f91b51",
+    "ui/Cargo.lock": "0b30a1d77154565b040f6b4790b14b4cea3e934bf6ace4c46c0182a63926d4ec",
     "ui/rust-toolchain.toml": "856e9cba7684df681ba343112280fc0d9bd4beb4c295cdc5e9785318bc09fe79",
     "ui/.cargo/config.toml": "1c247d763cc04decb8531d6eb6d8724fd143a4468a36354e09acdef6048b089c",
-    "ui/src/lib.rs": "4969ab7b411bd93951fd1e51bd133bd32183d3edb9c9c6801949cc57456b99d5",
-    "ui/src/model.rs": "4d00c6f190b3583c3bd6d40a07da4af27089284bf85fd6791b341ef67a0ae6d7"
+    "ui/src/lib.rs": "62f97979ea7cb7bdf9e6cab1f87c6b73f45d2a86274601c42dad5e144b4b759d"
   },
   "assets": {
-    "bridge.js": "614958d57570eb59cb9015aa3673ecbc78f8cd91fab89f9fcbb36f0d262533ff",
-    "bridge_bg.wasm.gz": "2ce64726a5774d8df4fe79c1aef67f0c7b91ee0dee063f493e7def78aa049d5f"
+    "bridge.js": "173eb7ea2ffd53ce28650ee33daf9d9fe02f95a0d329ebe195183bd37cd9e137",
+    "bridge_bg.wasm.gz": "4b3b20225c407ead9ad386331413fdc18d1179684a91378a054afcc350a10cf8"
   }
 }

@@ -261,6 +261,14 @@ button:focus-visible { outline-offset: -3px; }
 .session-row > .library-icon { color: #65728e; }
 #pager { gap: 10px; padding: 6px var(--inset); min-height: 46px; border-top: 1px solid var(--line); }
 #count { margin-right: auto; font-size: 14px; color: var(--muted); }
+#scan, #updates { color: var(--primary); font-size: 14px; }
+#updates { font-weight: 600; padding: 8px; border-radius: 16px; background: var(--selected); }
+#updates:not([hidden]) + #scan { display: none; }
+#sources .scanning { color: var(--muted); }
+@container library (max-width: 470px) {
+  #pager { flex-wrap: wrap; gap: 4px; }
+  #scan { order: 1; flex-basis: 100%; }
+}
 #notice, .problem { background: #fff0ee; color: var(--error); padding: 14px; border-radius: 18px; margin: 12px; overflow-wrap: anywhere; }
 .hint, .placeholder { margin: 16px 14px; color: var(--muted); }
 .activity { padding: 16px 14px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; overflow-wrap: anywhere; }

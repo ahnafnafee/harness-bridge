@@ -45,7 +45,7 @@ The matrix uses [synthetic fixtures](../tests/corpus/v1/) and temporary stores.
 It exercises the bridge's own readers and writers. A separate
 [Pi capture](../tests/native/pi/) records a real client's output.
 Preserve the old corpus when adding an incompatible fixture revision.
-The main CI workflow runs Rust tests on Windows, Linux and macOS. Windows also tests the session index, Rune layout and motion. Linux checks the embedded browser bundle and exercises the local workbench API.
+The main CI workflow runs Rust tests on Windows, Linux and macOS. Windows also tests Rune layout and motion. Linux checks the embedded browser bundle and exercises the local workbench API.
 
 ## Inspect a resumed request
 

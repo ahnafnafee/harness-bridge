@@ -5,6 +5,7 @@ session discovery, not authenticated generation or continuation.
 """
 
 import argparse
+from contextlib import contextmanager
 import gzip
 import json
 import os
@@ -19,16 +20,97 @@ import urllib.error
 import urllib.request
 
 
+def isolated_homes(root):
+    return {"dsh": root / "dsh", "codex": root / "codex", "claude": root / "claude",
+            "zcode_db": root / "zcode/db.sqlite", "agy": root / "agy", "agy_ide": root / "agy-ide",
+            "qoder": root / "qoder", "qoder_ide_db": root / "ide/main.sqlite",
+            "pi": root / "pi", "omp": root / "omp", "qwen": root / "qwen",
+            "opencode": root / "opencode"}
+
+
+@contextmanager
+def workbench(bridge, homes):
+    command = [str(bridge), "ui", "--port", "0"]
+    flags = {"dsh": "--dsh-home", "codex": "--codex-home", "claude": "--claude-home",
+             "zcode_db": "--zcode-db", "agy": "--agy-dir", "agy_ide": "--agy-ide-dir",
+             "qoder": "--qoder-home", "qoder_ide_db": "--qoder-ide-db",
+             "pi": "--pi-home", "omp": "--omp-home", "qwen": "--qwen-home",
+             "opencode": "--opencode-home"}
+    for name, path in homes.items():
+        command.extend([flags[name], str(path)])
+    creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, encoding="utf-8", errors="replace", creationflags=creation)
+    lines = queue.Queue()
+
+    def read_lines():
+        for line in process.stdout:
+            lines.put(line)
+
+    threading.Thread(target=read_lines, daemon=True).start()
+    try:
+        deadline = time.monotonic() + 20
+        match = None
+        while time.monotonic() < deadline:
+            try:
+                line = lines.get(timeout=0.1)
+            except queue.Empty:
+                if process.poll() is not None:
+                    break
+                continue
+            match = re.search(r"(http://127\.0\.0\.1:\d+)/#key=([0-9a-f]+)", line)
+            if match:
+                break
+        assert match, "local interface did not start"
+        base, key = match.groups()
+
+        def api(path, body=None, expected=200, headers=None, authenticated=True):
+            request_headers = {"X-Harness-Bridge-Key": key} if authenticated else {}
+            request_headers.update(headers or {})
+            data = None
+            if body is not None:
+                data = json.dumps(body).encode()
+                request_headers["Content-Type"] = "application/json"
+            request = urllib.request.Request(base + path, data=data, headers=request_headers)
+            try:
+                response = urllib.request.urlopen(request, timeout=120)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                status, raw = response.code, response.read()
+            assert status == expected, (path, status, raw[:500])
+            return json.loads(raw)
+
+        yield base, api
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+        process.stdout.close()
+
+
+def catalog_after_scan(api, **filters):
+    deadline = time.monotonic() + 120
+    while True:
+        result = api("/api/catalog", filters)
+        assert len(result["catalog"]["sessions"]) <= result["page_size"] == 50
+        if not result["scanning"]:
+            assert result["completed"] == result["provider_count"]
+            return result
+        if time.monotonic() > deadline:
+            raise TimeoutError("catalog scan did not finish")
+        time.sleep(0.02)
+
+
 def verify(bridge, qoder=None, expected_assets=None):
     with tempfile.TemporaryDirectory(prefix="bridge-workbench-") as temporary:
         root = Path(temporary)
         project = root / "project"
         project.mkdir()
-        homes = {"dsh": root / "dsh", "codex": root / "codex", "claude": root / "claude",
-                 "zcode_db": root / "zcode/db.sqlite", "agy": root / "agy", "agy_ide": root / "agy-ide",
-                 "qoder": root / "qoder", "qoder_ide_db": root / "ide/main.sqlite",
-                 "pi": root / "pi", "omp": root / "omp", "qwen": root / "qwen",
-                 "opencode": root / "opencode"}
+        homes = isolated_homes(root)
         source = homes["claude"] / "projects/demo/11111111-2222-4333-8444-555555555555.jsonl"
         source.parent.mkdir(parents=True)
         rows = [{"type": "user", "uuid": "prompt", "parentUuid": None,
@@ -42,62 +124,11 @@ def verify(bridge, qoder=None, expected_assets=None):
             source.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
 
         save_source()
-        command = [str(bridge), "ui", "--port", "0"]
-        flags = {"dsh": "--dsh-home", "codex": "--codex-home", "claude": "--claude-home",
-                 "zcode_db": "--zcode-db", "agy": "--agy-dir", "agy_ide": "--agy-ide-dir",
-                 "qoder": "--qoder-home", "qoder_ide_db": "--qoder-ide-db",
-                 "pi": "--pi-home", "omp": "--omp-home", "qwen": "--qwen-home",
-                 "opencode": "--opencode-home"}
-        for name, path in homes.items():
-            command.extend([flags[name], str(path)])
-        creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   text=True, encoding="utf-8", errors="replace", creationflags=creation)
-        lines = queue.Queue()
-
-        def read_lines():
-            for line in process.stdout:
-                lines.put(line)
-
-        threading.Thread(target=read_lines, daemon=True).start()
-        try:
-            deadline = time.monotonic() + 20
-            startup = []
-            match = None
-            while time.monotonic() < deadline:
-                try:
-                    line = lines.get(timeout=0.1)
-                except queue.Empty:
-                    if process.poll() is not None:
-                        break
-                    continue
-                startup.append(line)
-                match = re.search(r"(http://127\.0\.0\.1:\d+)/#key=([0-9a-f]+)", line)
-                if match:
-                    break
-            assert match, "local interface did not start: " + "".join(startup)
-            base, key = match.groups()
-
-            def api(path, body=None, expected=200, headers=None, authenticated=True):
-                request_headers = {"X-Harness-Bridge-Key": key} if authenticated else {}
-                request_headers.update(headers or {})
-                data = None
-                if body is not None:
-                    data = json.dumps(body).encode()
-                    request_headers["Content-Type"] = "application/json"
-                request = urllib.request.Request(base + path, data=data, headers=request_headers)
-                try:
-                    response = urllib.request.urlopen(request, timeout=30)
-                except urllib.error.HTTPError as error:
-                    response = error
-                with response:
-                    status, raw = response.code, response.read()
-                assert status == expected, (path, status, raw[:500])
-                return json.loads(raw)
-
+        with workbench(bridge, homes) as (base, api):
             api("/api/catalog", expected=401, authenticated=False)
             api("/api/catalog", expected=403, headers={"Origin": "https://other.example"})
             api("/api/catalog", expected=403, headers={"Host": "other.example"})
+            api("/api/catalog", {}, expected=401, authenticated=False)
             providers = api("/api/catalog")["providers"]
             assets = [("/icon.png", b"\x89PNG"), ("/fonts/GoogleSans.woff2", b"wOF2")]
             assets.extend((f"/providers/{item['name']}.png", b"\x89PNG") for item in providers)
@@ -129,7 +160,7 @@ def verify(bridge, qoder=None, expected_assets=None):
                 assert response.headers["Content-Encoding"] == "gzip"
                 assert gzip.decompress(response.read()).startswith(b"\0asm")
             def checked_catalog():
-                result = api("/api/catalog")
+                result = catalog_after_scan(api)
                 for name, path in homes.items():
                     assert result["settings"][name] == str(path), name
                 return result["catalog"]
@@ -149,6 +180,7 @@ def verify(bridge, qoder=None, expected_assets=None):
             save_source()
             source_before = source.read_bytes()
             written = api("/api/write", {"plan_id": preview["plan_id"]})
+            assert any(s["id"] == written["native_id"] for s in checked_catalog()["sessions"])
             assert written["native_id"] == outcome["native_id"]
             transcript = Path(written["location"]).read_text(encoding="utf-8")
             assert "previewed conversation" in transcript and "new source turn after preview" not in transcript
@@ -162,6 +194,7 @@ def verify(bridge, qoder=None, expected_assets=None):
             assert not homes["dsh"].exists()
             result = api("/api/write", {"plan_id": imported["plan_id"]})
             assert Path(result["location"]).is_file()
+            assert any(s["id"] == result["native_id"] for s in checked_catalog()["sessions"])
             api("/api/preview", {**request, "to": "qoder-ide"}, expected=400)
             expired = api("/api/preview", request)
             for name in ("pi", "omp", "qwen", "opencode"):
@@ -176,6 +209,7 @@ def verify(bridge, qoder=None, expected_assets=None):
                 probe_home.mkdir()
                 environment = os.environ.copy()
                 environment.update(QODER_CONFIG_DIR=str(homes["qoder"]), HOME=str(probe_home), USERPROFILE=str(probe_home))
+                creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
                 native_command = (["node", str(qoder)] if qoder.suffix in (".js", ".mjs") else [str(qoder)])
                 native = subprocess.run([*native_command, "--list-sessions", "--cwd", str(project)],
                                         cwd=project, env=environment, capture_output=True, text=True,
@@ -183,14 +217,6 @@ def verify(bridge, qoder=None, expected_assets=None):
                 assert native.returncode == 0, native.stderr[:1000]
                 assert written["native_id"] in native.stdout, native.stdout[:1000]
                 print("PASS: native Qoder discovers the generated session (no model request)")
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-            process.stdout.close()
 
 
 if __name__ == "__main__":

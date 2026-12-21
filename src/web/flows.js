@@ -200,7 +200,7 @@ export function createFlows({root, api, catalog, close, refresh, record, choose}
             if (web && !pathValue(draft.export)) throw Error('Enter the path to your web export.');
             await api('/api/settings', Object.fromEntries(Object.entries(draft)
                 .map(([key, value]) => [key, pathValue(value)])));
-            await refresh();
+            await refresh(web);
             if (!view.active()) return;
             if (!web) return close();
             const source = catalog().catalog.providers.find(p => p.info.export_required);

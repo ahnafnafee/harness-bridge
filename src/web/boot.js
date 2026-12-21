@@ -1,12 +1,12 @@
-import init, { layout, spring, index, filtered } from "/rune/bridge.js";
+import init, { layout, spring } from "/rune/bridge.js";
 import { createFlows } from "/flows.js";
 
 const $ = id => document.getElementById(id);
 const work = $("workspace"), main = $("library-view"), nav = $("sidebar"), sheet = $("sheet");
 const results = $("results"), search = $("search"), project = $("project"), sort = $("sort");
-const pageSize = 50;
 let data, selection, returnFocus, source = "", page = 0, showingHistory = false;
-let drawer = false, modal, loading = false;
+let drawer = false, modal;
+let generation = 0, timer, currentRequest;
 
 const paths = {
   library: "M3 6h7l2 2h9v12H3z M5 3h6l2 2h6",
@@ -45,11 +45,25 @@ function button(label, style, click) {
   el.onclick = click;
   return el;
 }
+// Recycle detached images across result pages and progressive scans. The
+// largest pool for one provider is one page plus its sidebar entry.
+const logos = new Map();
 function logo(provider) {
+  const cached = logos.get(provider)?.pop();
+  if (cached) return cached;
   const el = node("img", "provider-logo");
+  el.dataset.provider = provider;
   el.src = "/providers/" + encodeURIComponent(provider) + ".png";
   el.alt = "";
   return el;
+}
+function clearRows(container) {
+  for (const img of container.querySelectorAll(".provider-logo")) {
+    const pool = logos.get(img.dataset.provider) || [];
+    pool.push(img);
+    logos.set(img.dataset.provider, pool);
+  }
+  container.replaceChildren();
 }
 function providerName(id) {
   if (id === "file") return "Portable file";
@@ -72,13 +86,14 @@ if (hash) {
   history.replaceState(null, "", "/");
 }
 
-async function api(path, body) {
+async function api(path, body, signal) {
   if (!key) throw Error("Open the complete local link printed by harness-bridge.");
   const response = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
     headers: { "X-Harness-Bridge-Key": key, "Content-Type": "application/json" },
     body: JSON.stringify(body),
     redirect: "error",
+    signal,
   });
   const result = await response.json();
   if (!response.ok) throw Error(result.error || "The local service could not complete this step.");
@@ -148,7 +163,7 @@ function closeNav() {
   $("menu").focus();
 }
 function open(panel, session, opener) {
-  if (!data || busy() || loading) return;
+  if (!data || busy()) return;
   closeNav();
   returnFocus = opener || document.activeElement;
   results.querySelector("[aria-current]")?.removeAttribute("aria-current");
@@ -171,11 +186,14 @@ function choose(id, historyView = false) {
   source = id;
   showingHistory = historyView;
   search.value = "";
+  project.disabled = true;
   project.value = "";
   page = 0;
   renderNav();
-  fillProjects();
-  render();
+  project.replaceChildren(new Option("All projects", ""));
+  projectsChanged = true;
+  setHeading();
+  requestPage();
   $("heading").focus();
   animate(results, 12);
 }
@@ -183,18 +201,27 @@ function renderNav() {
   $("library").ariaCurrent = !showingHistory && !source ? "page" : null;
   $("history").ariaCurrent = showingHistory ? "page" : null;
   const sources = $("sources");
-  sources.replaceChildren(node("h2", "", "Sources"));
+  const wasOpen = sources.querySelector("details")?.open;
+  const scroll = sources.scrollTop;
+  const focus = sources.contains(document.activeElement) ? document.activeElement : null;
+  clearRows(sources);
+  sources.append(node("h2", "", "Sources"));
   const unavailable = node("details", "inactive");
+  unavailable.open = !!wasOpen;
   const summary = node("summary", "", "Other tools");
   summary.append(icon("right"));
   unavailable.append(summary);
-  for (const { info, sessions, problem } of data.catalog.providers) {
+  for (const { info, sessions, problem, scanning } of data.catalog.providers) {
     const row = button("", "", () => choose(info.name));
+    row.dataset.source = info.name;
     row.append(logo(info.name), node("span", "nav-title", info.label));
     if (problem) {
       row.append(icon("warning"));
       row.title = problem;
       row.setAttribute("aria-label", info.label + " needs attention");
+    } else if (scanning && !sessions) {
+      row.append(node("span", "number scanning", "…"));
+      row.title = "Looking for sessions";
     } else {
       row.append(node("span", "number", sessions.toLocaleString()));
     }
@@ -203,11 +230,19 @@ function renderNav() {
     else unavailable.append(row);
   }
   if (unavailable.childElementCount > 1) sources.append(unavailable);
+  if (focus) {
+    const target = [...sources.querySelectorAll("button")].find(el => el.dataset.source === focus.dataset.source);
+    (target || sources.querySelector("summary") || $("library")).focus({ preventScroll: true });
+  }
+  sources.scrollTop = scroll;
 }
 
 function fillProjects() {
+  if (!data || !projectsChanged) return;
+  projectsChanged = false;
   const previous = project.value;
-  const folders = new Set(data.catalog.sessions.filter(s => !source || s.provider === source).map(s => s.cwd || ""));
+  const folders = new Set(data.folders);
+  if (previous) folders.add(previous.slice(1));
   project.replaceChildren(new Option("All projects", ""));
   for (const path of [...folders].sort((a,b) => folderName(a).localeCompare(folderName(b)))) {
     project.add(new Option(path || "No project folder", "@" + path));
@@ -263,34 +298,41 @@ function historyRows() {
     button("View sessions", "action", () => choose("")));
 }
 
-function render() {
-  if (!data) return;
-  const q = search.value.trim();
+function setHeading() {
   const title = showingHistory ? "History" : source ? providerName(source) : "Sessions";
   $("heading").textContent = title;
   $("heading").tabIndex = -1;
   document.title = title + " · harness-bridge";
   $("filters").hidden = $("pager").hidden = showingHistory;
   results.setAttribute("aria-label", title);
-  results.replaceChildren();
-  results.scrollTop = 0;
-  if (showingHistory) return historyRows();
+}
+
+function updateLabels() {
   $("clear").hidden = !search.value;
   project.previousElementSibling.textContent = project.value ? folderName(project.value.slice(1)) : "All projects";
   project.title = project.selectedOptions[0]?.text || "";
   sort.previousElementSibling.textContent = sort.value;
-  const ids = filtered(source, project.value ? project.value.slice(1) : undefined, q, sort.value);
-  page = Math.min(page, Math.max(0, Math.ceil(ids.length / pageSize) - 1));
-  const start = page * pageSize, end = Math.min(start + pageSize, ids.length);
-  const count = ids.length.toLocaleString() + (ids.length === 1 ? " session" : " sessions");
-  $("count").textContent = ids.length > pageSize ? (start + 1) + "–" + end + " of " + count : count;
-  $("previous").hidden = $("next").hidden = ids.length <= pageSize;
+}
+
+function render() {
+  clearRows(results);
+  results.scrollTop = 0;
+  $("updates").hidden = true;
+  if (showingHistory) return historyRows();
+  const { total, page_size: size, catalog: { sessions } } = data;
+  page = data.page;
+  const start = page * size, end = start + sessions.length;
+  const count = total.toLocaleString() + (total === 1 ? " session" : " sessions");
+  $("count").textContent = total > size ? (start + 1) + "–" + end + " of " + count : count;
+  $("previous").hidden = $("next").hidden = total <= size;
   $("previous").disabled = !page;
-  $("next").disabled = end === ids.length;
+  $("next").disabled = end === total;
   const status = data.catalog.providers.find(p => p.info.name === source);
   if (status?.problem) results.append(node("p", "problem", status.problem));
-  if (!ids.length) {
-    if (q || project.value) {
+  if (!sessions.length) {
+    if (data.scanning && (!source || !status || status.scanning)) {
+      results.append(node("p", "placeholder", "Looking for matching sessions…"));
+    } else if (search.value.trim() || project.value) {
       empty("search", "No matching sessions", "Try another search or choose a different project.",
         button("Clear filters", "action", () => choose(source)));
     } else if (status?.info.export_required) {
@@ -304,8 +346,7 @@ function render() {
     return;
   }
   let group;
-  for (const id of ids.slice(start, end)) {
-    const session = data.catalog.sessions[id];
+  for (const session of sessions) {
     const time = session.updated_ms ?? session.created_ms;
     const heading = dateGroup(time);
     if (group !== heading && sort.value !== "Title A–Z") {
@@ -316,30 +357,115 @@ function render() {
   }
 }
 
-async function refresh(reportToFlow = true) {
-  if (loading) return;
-  loading = true;
-  $("notice").hidden = true;
-  $("refresh").disabled = true;
-  results.setAttribute("aria-busy", "true");
-  try {
-    const response = await api("/api/catalog");
-    index(JSON.stringify(response));
-    data = response;
-    if (source && !data.catalog.providers.some(p => p.info.name === source)) source = "";
+// Each filter, navigation or mutation invalidates the previous poll and any
+// response still in transit. Only a manual rescan asks the server to restart.
+function invalidate() {
+  clearTimeout(timer);
+  currentRequest?.abort();
+  return ++generation;
+}
+
+function requestPage(delay = 0, rescan = false) {
+  const token = invalidate();
+  updateLabels();
+  $("updates").hidden = true;
+  $("previous").disabled = $("next").disabled = true;
+  if (showingHistory) render();
+  else {
+    results.inert = true;
+    results.setAttribute("aria-busy", "true");
+  }
+  timer = setTimeout(() => loadPage(token, { rescan }), delay);
+}
+
+// Settings and transfers already invalidate the server cache. A web export
+// needs to wait for format detection, not for other providers to finish.
+function refresh(web = false) {
+  projectsChanged = true;
+  // Settings may change the active export while the previous scan is still
+  // winding down. Keep its path out of the new query until detection ends.
+  if (web) {
+    main.inert = nav.inert = true;
+    source = "";
+    project.value = search.value = "";
+    page = 0;
+    setHeading();
+    updateLabels();
+  }
+  return loadPage(invalidate(), { mutation: true, web }).finally(resize);
+}
+
+let projectsChanged = true;
+// Avoid rebuilding a long menu on each scan. Populate before the native
+// picker opens, including when a mouse or touch device skips focus.
+project.onfocus = project.onpointerdown = project.onkeydown = fillProjects;
+
+function applyPage(response, polling) {
+  const previous = data;
+  data = response;
+  if (polling && previous.revision === data.revision && previous.provider_count === data.provider_count && previous.scanning === data.scanning &&
+      previous.completed === data.completed) return;
+  if (source && !data.scanning && !data.catalog.providers.some(p => p.info.name === source)) {
+    choose("");
+    return;
+  }
+  if (!previous || JSON.stringify(previous.catalog.providers) !== JSON.stringify(data.catalog.providers)) {
     renderNav();
-    fillProjects();
-    render();
+  }
+  if (!previous || previous.revision !== data.revision) projectsChanged = true;
+  $("scan").hidden = !data.scanning;
+  $("scan").textContent = data.provider_count ? `Checking tools · ${data.completed}/${data.provider_count}` : "Starting scan…";
+  if (showingHistory) return;
+  if (polling && previous.catalog.sessions.length) {
+    if (data.total === previous.total &&
+        JSON.stringify(previous.catalog.sessions) === JSON.stringify(data.catalog.sessions)) return;
+    // Avoid moving a row under a user's pointer, or replacing the control
+    // that should regain focus after a transfer. Explicit navigation still
+    // uses the latest page from the server.
+    if (page || results.scrollTop || selection || results.contains(document.activeElement) ||
+        results.querySelector(".session-row:hover")) {
+      $("updates").hidden = false;
+      return;
+    }
+  }
+  render();
+}
+
+async function loadPage(token, { rescan = false, mutation = false, polling = false, web = false } = {}) {
+  if (token !== generation) return;
+  $("notice").hidden = true;
+  const query = { source, folder: project.value ? project.value.slice(1) : null,
+    query: search.value.trim(), sort: sort.value, page };
+  currentRequest = new AbortController();
+  try {
+    while (token === generation) {
+      const response = await api("/api/catalog", { ...query, refresh: rescan }, currentRequest.signal);
+      if (token !== generation) return;
+      applyPage(response, polling);
+      if (!response.scanning || token !== generation) return;
+      const delay = !polling && !response.total ? 55 : 400;
+      if (web && (!response.provider_count ||
+          response.catalog.providers.filter(p => p.info.export_required && p.scanning).length > 1)) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        polling = true;
+        continue;
+      }
+      timer = setTimeout(() => loadPage(token, { polling: true }), delay);
+      return;
+    }
   } catch (e) {
-    if (!data) results.replaceChildren();
+    if (token !== generation) return;
+    if (!polling && !showingHistory) results.replaceChildren();
+    $("scan").hidden = true;
     $("notice").textContent = e.message || String(e);
     $("notice").hidden = false;
-    if (reportToFlow) throw e;
+    if (mutation) throw e;
   } finally {
-    results.setAttribute("aria-busy", "false");
-    $("refresh").disabled = loading = false;
-    main.inert = !!modal;
-    for (const el of [search, project, sort, $("settings"), $("import"), $("web")]) el.disabled = !data;
+    if (token === generation) {
+      results.inert = false;
+      results.setAttribute("aria-busy", "false");
+      for (const el of [project, sort, $("settings"), $("import"), $("web")]) el.disabled = !data;
+    }
   }
 }
 
@@ -348,7 +474,8 @@ $("history").onclick = () => choose("", true);
 $("settings").onclick = () => open("settings");
 $("import").onclick = () => open("importFile");
 $("web").onclick = () => open("webExport");
-$("refresh").onclick = () => { if (!busy() && !loading) { close(); refresh(false); } };
+$("refresh").onclick = () => { if (!busy()) { close(); requestPage(0, true); } };
+$("updates").onclick = () => { render(); results.focus(); };
 $("menu").onclick = () => {
   drawer = true;
   resize();
@@ -360,11 +487,12 @@ function dismiss() {
   else if (!busy()) close();
 }
 $("scrim").onclick = dismiss;
-search.oninput = project.onchange = sort.onchange = () => { page = 0; render(); };
+search.oninput = () => { page = 0; requestPage(160); };
+project.onchange = sort.onchange = () => { page = 0; requestPage(); };
 $("clear").onclick = () => { search.value = ""; search.oninput(); search.focus(); };
 function turnPage(by) {
   page += by;
-  render();
+  requestPage();
   results.focus();
 }
 $("previous").onclick = () => turnPage(-1);
@@ -388,10 +516,13 @@ document.addEventListener("keydown", event => {
 });
 
 try {
+  work.inert = true;
+  const initial = loadPage(invalidate());
   await init();
   resize();
   new ResizeObserver(resize).observe(work);
-  await refresh(false);
+  await initial;
+  work.inert = false;
 } catch (e) {
   results.textContent = "Could not load the session library. Reload this page with harness-bridge running.";
   console.error(e);

@@ -2,6 +2,50 @@ use super::*;
 use crate::providers::Provider;
 
 #[test]
+fn discovery_reads_titles_on_demand_and_stops_on_cancellation() {
+    let home = tempfile::tempdir().unwrap();
+    let provider = DshProvider::new(home.path().to_path_buf());
+    let cache = home.path().join("storages/session_projcache/sessions");
+    std::fs::create_dir_all(&cache).unwrap();
+    let first = "00000000-0000-7000-8000-000000000001";
+    let second = "00000000-0000-7000-8000-000000000002";
+    for name in [format!("session-{second}"), first.to_owned()] {
+        let folder = home.path().join("sessions/project").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("session.v4.jsonl"), "").unwrap();
+    }
+
+    let mut titles = Vec::new();
+    provider
+        .discover_stream(&mut |row| {
+            titles.push(row.title);
+            if titles.len() == 1 {
+                let other = if row.id == first { second } else { first };
+                std::fs::write(
+                    cache.join(format!("{other}.json")),
+                    r#"{"record":{"rows":{"title":{"val":"Late title"}}}}"#,
+                )
+                .unwrap();
+            }
+            true
+        })
+        .unwrap();
+    assert_eq!(titles, [None, Some("Late title".to_owned())]);
+
+    let mut emitted = 0;
+    provider
+        .discover_stream(&mut |_| {
+            emitted += 1;
+            false
+        })
+        .unwrap();
+    assert_eq!(emitted, 1);
+    let rows = provider.discover().unwrap();
+    assert_eq!(rows[0].id, first);
+    assert_eq!(rows[1].id, second);
+}
+
+#[test]
 fn native_folder_prefixes_and_parent_ids_preserve_legacy_discovery() {
     let home = std::env::temp_dir().join(format!(
         "hb-dsh-native-{}",
@@ -283,7 +327,10 @@ fn imports_register_with_the_desktop_workspace_sidebar() {
     let (key, workspace) = workspaces.iter().next().unwrap();
     assert_eq!(workspace["path"].as_str(), Some(fixture_cwd()));
     assert_eq!(workspace["title"].as_str(), Some("sample_\u{03b2}"));
-    assert_eq!(workspace["sessionIds"].as_array().unwrap(), &vec![json!(id)]);
+    assert_eq!(
+        workspace["sessionIds"].as_array().unwrap(),
+        &vec![json!(id)]
+    );
     assert!(store["global"]["workspaceIds"]
         .as_array()
         .unwrap()
@@ -303,8 +350,7 @@ fn imports_register_with_the_desktop_workspace_sidebar() {
         Some(fixture_cwd())
     );
     assert_eq!(
-        entry["record"]["rows"]["sessionListMetadata"]["val"]["lastPromptAt"]
-            .as_i64(),
+        entry["record"]["rows"]["sessionListMetadata"]["val"]["lastPromptAt"].as_i64(),
         Some(2000)
     );
 
@@ -351,7 +397,8 @@ fn registration_reuses_an_existing_workspace_case_insensitively() {
         .write(&migration_fixture(), &WriteOpts::default())
         .unwrap();
 
-    let store: Value = serde_json::from_str(&std::fs::read_to_string(&workspace_path).unwrap()).unwrap();
+    let store: Value =
+        serde_json::from_str(&std::fs::read_to_string(&workspace_path).unwrap()).unwrap();
     let workspaces = store["tables"]["workspaces"].as_object().unwrap();
     assert_eq!(workspaces.len(), 1, "the existing workspace is reused");
     let workspace = &workspaces["w1"];
@@ -371,7 +418,9 @@ fn registration_reuses_an_existing_workspace_case_insensitively() {
     )
     .unwrap();
     assert_eq!(
-        backup["tables"]["workspaces"]["w1"]["sessionIds"].as_array().unwrap(),
+        backup["tables"]["workspaces"]["w1"]["sessionIds"]
+            .as_array()
+            .unwrap(),
         &vec![json!("session-other")]
     );
 }

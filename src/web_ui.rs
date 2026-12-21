@@ -18,6 +18,8 @@ use std::{
 };
 use tiny_http::{Header, Method, Request, Response, Server};
 
+mod catalog;
+
 const MAX_BODY: u64 = 65_536;
 const PLAN_TTL: Duration = Duration::from_secs(600);
 const HTML: &str = include_str!("web/index.html");
@@ -70,6 +72,7 @@ fn random_id() -> anyhow::Result<String> {
 
 struct UiState {
     homes: Homes,
+    index: catalog::Index,
     plans: HashMap<String, (Instant, TransferPlan)>,
 }
 
@@ -119,21 +122,16 @@ fn read_json<T: DeserializeOwned>(request: &mut Request) -> anyhow::Result<T> {
 
 impl UiState {
     fn reference(&self, selection: &Selection) -> anyhow::Result<SessionRef> {
-        app::discover_provider(&selection.provider, &self.homes)?
-            .into_iter()
-            .find(|r| r.id == selection.id)
+        self.index
+            .reference(&selection.provider, &selection.id)
             .context("the selected session is no longer available; refresh the list")
     }
 
     fn api(&mut self, request: &mut Request) -> anyhow::Result<Value> {
         self.plans.retain(|_, (time, _)| time.elapsed() < PLAN_TTL);
         match (request.method(), request.url()) {
-            (&Method::Get, "/api/catalog") => {
-                let catalog = app::discover(&self.homes);
-                Ok(
-                    json!({"catalog":catalog,"providers":crate::providers::CATALOG,"settings":self.homes,"version":env!("CARGO_PKG_VERSION")}),
-                )
-            }
+            (&Method::Get, "/api/catalog") => self.index.page(&self.homes, Default::default()),
+            (&Method::Post, "/api/catalog") => self.index.page(&self.homes, read_json(request)?),
             (&Method::Post, "/api/inspect") => {
                 let selection: Selection = read_json(request)?;
                 Ok(serde_json::to_value(app::inspect(
@@ -143,7 +141,15 @@ impl UiState {
             }
             (&Method::Post, "/api/preview") => {
                 let transfer: TransferRequest = read_json(request)?;
-                let plan = TransferPlan::prepare(transfer, &self.homes)?;
+                let selected = if transfer.file.is_none() {
+                    Some(self.reference(&Selection {
+                        provider: transfer.from.clone(),
+                        id: transfer.id.clone(),
+                    })?)
+                } else {
+                    None
+                };
+                let plan = TransferPlan::prepare_selected(transfer, &self.homes, selected)?;
                 if self.plans.len() >= 8 {
                     self.plans.clear();
                 }
@@ -158,7 +164,9 @@ impl UiState {
                     .plans
                     .remove(&write.plan_id)
                     .context("preview expired or has already been used; prepare a new preview")?;
-                Ok(serde_json::to_value(plan.execute()?)?)
+                let outcome = plan.execute();
+                self.index.reset();
+                Ok(serde_json::to_value(outcome?)?)
             }
             (&Method::Post, "/api/export") => {
                 let export: ExportRequest = read_json(request)?;
@@ -177,6 +185,7 @@ impl UiState {
             (&Method::Post, "/api/settings") => {
                 let homes: Homes = read_json(request)?;
                 self.homes = homes;
+                self.index.reset();
                 self.plans.clear();
                 Ok(json!({"saved":true}))
             }
@@ -216,8 +225,13 @@ fn respond_encoded(
     gzip: bool,
 ) {
     let mut response = Response::from_data(body.into()).with_status_code(status);
+    let cache = if content_type == "image/png" && request.url().starts_with("/providers/") {
+        "private, max-age=3600"
+    } else {
+        "no-store"
+    };
     for (name,value) in [
-        ("Content-Type",content_type),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),
+        ("Content-Type",content_type),("Cache-Control",cache),("X-Content-Type-Options","nosniff"),
         ("Referrer-Policy","no-referrer"),("Cross-Origin-Resource-Policy","same-origin"),
         ("Content-Security-Policy","default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     ] {response.add_header(Header::from_bytes(name,value).expect("static response header"));}
@@ -245,6 +259,7 @@ pub fn serve(homes: Homes, port: u16, open: bool) -> anyhow::Result<()> {
     }
     let mut state = UiState {
         homes,
+        index: Default::default(),
         plans: HashMap::new(),
     };
     for mut request in server.incoming_requests() {

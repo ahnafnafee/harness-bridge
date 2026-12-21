@@ -29,7 +29,11 @@ cargo install --locked --path . --features web-ui
 harness-bridge ui --open
 ```
 
-The browser opens **Sessions**. Select a provider by its name or logo, or choose a project from **All projects**. Press **/** to search titles, ids, providers and folders. Sort by newest, oldest or title. Use **Refresh** after another tool saves a session.
+The browser opens **Sessions** and shows results as it finds them. You can search, select a session and preview a transfer while **Checking tools** is still visible. Counts and ordering can change as more results arrive. If you are interacting with the list, the browser holds new results until you select **Show updates** or change pages.
+
+Select a provider by its name or logo, or choose a project from **All projects**. Press **/** to search titles, ids, providers and folders. Sort by newest, oldest or title. These controls apply to all sessions found so far, across pages of up to 50 results.
+
+Use **Refresh** after another tool saves or renames a session. The local server keeps session listings in memory until you refresh, change **Source locations** or write a session through the browser. Changing pages reuses the listing.
 
 Select a session to inspect the conversation and configure a transfer. The details open alongside the library on wide screens and in a dialog on smaller screens. Press **Esc** to dismiss the dialog. The panel respects the system's reduced motion preference. **History** keeps up to 50 completed operations in the current tab and survives refreshes when session storage is available.
 

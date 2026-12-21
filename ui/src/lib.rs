@@ -1,36 +1,8 @@
 //! The browser owns semantic elements and focus. Rune sizes their containing
-//! tracks and samples motion, while the catalog stays indexed in WebAssembly.
-pub mod model;
+//! tracks and samples motion.
 use rune_layout::prelude::*;
 use rune_motion::Spring;
-use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
-
-thread_local! {
-    static INDEX: RefCell<model::CatalogReply> = RefCell::default();
-}
-
-#[wasm_bindgen]
-pub fn index(response: &str) -> Result<(), String> {
-    let data = serde_json::from_str(response).map_err(|err| err.to_string())?;
-    INDEX.with(|cache| cache.replace(data));
-    Ok(())
-}
-
-#[wasm_bindgen]
-pub fn filtered(source: &str, folder: Option<String>, query: &str, sort: &str) -> Vec<u32> {
-    INDEX.with(|cache| {
-        let data = cache.borrow();
-        model::filtered(
-            &data.catalog.sessions,
-            source,
-            folder.as_deref(),
-            query,
-            sort,
-            &data.providers,
-        )
-    })
-}
 
 // Below these breakpoints, the navigation and details become overlays.
 // The rail and details include their gutters. The library absorbs spare room.
@@ -99,13 +71,5 @@ mod tests {
         for i in 1..=100 {
             assert!(spring(i as f32 / 100.) >= spring((i - 1) as f32 / 100.));
         }
-    }
-    #[test]
-    fn index_replaces_previous_results_only_on_success() {
-        index(r#"{"catalog":{"sessions":[{"provider":"pi","id":"a","created_ms":123},{"provider":"pi","id":"b","created_ms":456}]}, "providers":[]}"#).unwrap();
-        assert!(index("oops").is_err());
-        assert_eq!(filtered("", None, "", "Newest first"), [1, 0]);
-        index(r#"{"catalog":{"sessions":[]},"providers":[]}"#).unwrap();
-        assert!(filtered("", None, "", "").is_empty());
     }
 }

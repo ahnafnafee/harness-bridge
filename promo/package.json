@@ -1,0 +1,1 @@
+{"name":"harness-bridge-promo","version":"1.0.0","private":true,"scripts":{"film":"node film/render.cjs","stills":"node stills.mjs"},"dependencies":{"@napi-rs/canvas":"0.1.80"}}

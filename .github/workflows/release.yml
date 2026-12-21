@@ -179,16 +179,19 @@ jobs:
 
       - name: Stage verified assets before publication
         if: steps.existing.outputs.published != 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          body_path: NOTES.md
-          draft: true
-          fail_on_unmatched_files: true
-          generate_release_notes: true
-          files: |
-            dist/harness-bridge-*.zip
-            dist/harness-bridge-*.tar.gz
-            sha256sums.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A recovery run is dispatched from main. Always address the
+          # original tag explicitly and reuse its draft on retries.
+          if draft=$(gh release view "$VERSION" --json isDraft --jq '.isDraft'); then
+            [[ "$draft" == true ]]
+          else
+            gh release create "$VERSION" --verify-tag --draft --title "$VERSION" \
+              --notes-file NOTES.md --generate-notes
+          fi
+          gh release upload "$VERSION" dist/harness-bridge-*.zip dist/harness-bridge-*.tar.gz sha256sums.txt --clobber
 
       - name: Publish once every asset is attached
         if: steps.existing.outputs.published != 'true'

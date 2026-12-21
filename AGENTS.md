@@ -5,9 +5,10 @@ Instructions for AI coding agents (Claude Code, Codex, ZCode, dsh subagents, …
 
 ## Maintaining this repository
 
-After changing harness-bridge itself, run the tests, commit the relevant changes, push the branch
-and install the updated tool locally. Verify the installed CLI on `PATH` by checking its version
-and exercising the changed behavior. This workflow applies only to this repository.
+For changes to harness-bridge, work directly on `main`. Run the tests, commit the relevant changes
+and push directly to `origin/main` without creating a feature branch or pull request. Never force-push.
+Check CI and the version workflow, then install the updated tool locally with both interfaces.
+Verify the installed CLI on `PATH` by checking its version and exercising the changed behavior.
 Always ask for separate confirmation immediately before merging a pull request and wait for approval.
 
 ## What this tool is

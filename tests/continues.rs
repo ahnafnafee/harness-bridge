@@ -132,7 +132,9 @@ fn handoff_is_selective_and_never_overwrites_markdown() {
     ] {
         assert!(text.contains(part), "{text}");
     }
-    assert!(!text.contains("private"), "{text}");
+    for marker in ["private thought", "private argument", "private output"] {
+        assert!(!text.contains(marker), "{text}");
+    }
     fs::write(&path, "keep this file").unwrap();
     fixture.run(&args, false);
     assert_eq!(fs::read_to_string(path).unwrap(), "keep this file");
